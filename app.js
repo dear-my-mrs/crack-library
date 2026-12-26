@@ -407,7 +407,7 @@
       view.innerHTML = iosSubbar + reconnectBanner + `
         <div class="empty-state">
           <div class="em-ico">
-            <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 3.5h8.5a3 3 0 0 1 3 3v10H6.5a2.5 2.5 0 0 0-2.5 2.5V3.5z"/><path d="M4 15.5h11.5"/></svg>
+            <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 5.2C5.4 4.3 8 4.8 10 6.2c2-1.4 4.6-1.9 7.2-1v10.2c-2.6-.9-5.2-.4-7.2 1-2-1.4-4.6-1.9-7.2-1z"/><path d="M10 6.2v10.2"/></svg>
           </div>
           <h3>${q ? '검색 결과가 없어요' : '아직 서재에 꽂힌 책이 없어요'}</h3>
           <p>${q ? '다른 검색어로 찾아보시겠어요?' : '다운로드한 크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB · 분할 ZIP)을 선택하거나 화면에 끌어다 놓으면 바로 웹소설 책으로 조판해 드려요! (외부 서버 전송 0바이트 · 100% 내 기기 보관)'}</p>
@@ -2873,7 +2873,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-10').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-11').then(reg => reg.update()).catch(() => {});
     }
   }
 
