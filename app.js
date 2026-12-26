@@ -6,6 +6,7 @@
   const S = window.CrackStorage;
   const K = window.CrackStickers;
   const X = window.CrackStandalone;
+  const Q = window.CrackQrSync;
   const $ = id => document.getElementById(id);
   const esc = P.escHtml;
   const CAN_PICK_DIR = typeof window.showDirectoryPicker === 'function';
@@ -13,6 +14,14 @@
   let deferredInstallPrompt = null;
   let pagedResizeObserver = null;
   let currentPageStep = 0;
+  let activeQrSession = null;
+
+  function closeActiveQrSession() {
+    if (activeQrSession) {
+      try { activeQrSession.close(); } catch (_) {}
+      activeQrSession = null;
+    }
+  }
 
   function isRunningStandalone() {
     return Boolean(
@@ -327,7 +336,9 @@
         <button data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
         <button data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
       </div>
-      <button class="btn primary ios-only" id="btnTbImportIos">+ 파일 추가</button>
+      <button class="btn ios-only" id="btnTbQrIos" title="1회성 암호화 QR 기기 전송">QR</button>
+      <button class="btn primary ios-only" id="btnTbImportIos">+ 추가</button>
+      <button class="btn mac-only" id="btnTbQr" title="동의 시에만 1회성 종단간 암호화 QR로 폰·태블릿에 전송">QR 전송</button>
       <button class="btn primary mac-only" id="btnTbImport">파일 추가</button>
     `;
 
@@ -337,6 +348,8 @@
       const v = e.target.dataset?.v; if (!v) return;
       state.prefs.libView = v; savePrefs(); renderLibraryView();
     };
+    $('btnTbQr').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
+    $('btnTbQrIos').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbImport').onclick = () => $('fileInput').click();
     $('btnTbImportIos').onclick = () => $('fileInput').click();
 
@@ -414,6 +427,7 @@
           ${q ? '' : `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="btn primary big" id="btnEmptyImport">채팅 파일 불러오기</button>
+              <button class="btn big" id="btnEmptyQr">QR · 코드로 다른 기기에서 받기</button>
               <button class="btn big mac-only pc-fs-only" id="btnEmptyFolder">내 PC 폴더 연결</button>
             </div>
           `}
@@ -451,6 +465,7 @@
                   <td style="text-align:right">
                     <button class="btn act-read">읽기</button>
                     <button class="btn act-cover">표지</button>
+                    <button class="btn act-qr">QR</button>
                     <button class="btn act-html">소장본</button>
                     <button class="btn danger act-del">삭제</button>
                   </td>
@@ -503,6 +518,7 @@
       if (!book) return;
       card.querySelectorAll('.act-read').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openBookReader(bid); }));
       card.querySelectorAll('.act-cover').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openCoverStudio(book); }));
+      card.querySelectorAll('.act-qr').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openQrSyncSheet({ mode: 'send', singleBook: book }); }));
       card.querySelectorAll('.act-html').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openStandaloneExportSheet(book); }));
       card.querySelectorAll('.act-fav').forEach(el => el.addEventListener('click', async e => {
         e.stopPropagation();
@@ -518,6 +534,7 @@
   function bindBannerAndEmpty() {
     if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
     if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
+    if ($('btnEmptyQr')) $('btnEmptyQr').onclick = () => openQrSyncSheet({ mode: 'receive' });
     if ($('btnEmptyFolder') && CAN_PICK_DIR) $('btnEmptyFolder').onclick = handleConnectFolder;
     if ($('iosLibSearchInp')) {
       $('iosLibSearchInp').oninput = e => {
@@ -598,8 +615,9 @@
         <span class="mac-only">조판</span>
       </button>
       <button class="tbtn mac-only" id="btnRdCover" title="표지 꾸미기">표지</button>
+      <button class="tbtn mac-only" id="btnRdQr" title="1회성 암호화 QR로 폰·태블릿에 이 책 전송">QR 전송</button>
       <button class="btn soft mac-only" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
-      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · 소장본 · 관리" style="font-weight:700;font-size:16px">⋯</button>
+      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · QR 전송 · 소장본" style="font-weight:700;font-size:16px">⋯</button>
     `;
 
     $('btnRdDrawer').onclick = e => { e.stopPropagation(); state.aaOpen = false; state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; state.drawerOpen = !state.drawerOpen; renderReader(); };
@@ -608,6 +626,7 @@
     $('btnRdSticker').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleStickerTray('reader'); renderReader(); };
     $('btnRdAa').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleAaPopover(); renderReader(); };
     $('btnRdCover').onclick = () => openCoverStudio(book);
+    $('btnRdQr').onclick = () => openQrSyncSheet({ mode: 'send', singleBook: book });
     $('btnRdExportHtml').onclick = () => openStandaloneExportSheet(book);
     $('btnRdMoreIos').onclick = () => openIosReaderMenuSheet(book, chapters);
 
@@ -977,14 +996,16 @@
     if (state.drawerTab === 'toc') {
       toolsHtml = `
         <div class="toc-tools">
-          <div class="toc-tool-row">
-            <span class="small sub" style="white-space:nowrap">1화 기준</span>
-            <div class="seg" id="tocUnitSeg">
-              <button type="button" data-u="20" class="${curUnit === 20 ? 'on' : ''}">20턴</button>
-              <button type="button" data-u="50" class="${curUnit === 50 ? 'on' : ''}">50턴</button>
-              <button type="button" data-u="100" class="${curUnit === 100 ? 'on' : ''}">100턴</button>
-              <button type="button" data-u="9999" class="${curUnit >= 9999 ? 'on' : ''}">통째로</button>
-            </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span class="small sub" style="font-weight:600">1화당 턴 수 (턴 기준 분기)</span>
+            <span class="small sub num">총 ${book.stats?.turnCount || 0}턴</span>
+          </div>
+          <div class="seg" id="tocUnitSeg" style="display:flex;width:100%">
+            <button type="button" style="flex:1" data-u="10" class="${curUnit === 10 ? 'on' : ''}">10턴</button>
+            <button type="button" style="flex:1" data-u="20" class="${curUnit === 20 ? 'on' : ''}">20턴</button>
+            <button type="button" style="flex:1" data-u="50" class="${curUnit === 50 ? 'on' : ''}">50턴</button>
+            <button type="button" style="flex:1" data-u="100" class="${curUnit === 100 ? 'on' : ''}">100턴</button>
+            <button type="button" style="flex:1" data-u="9999" class="${curUnit >= 9999 ? 'on' : ''}">통째로</button>
           </div>
           <form class="toc-jump-form" id="tocTurnJumpForm">
             <input class="inp" id="tocTurnJumpInp" type="number" min="0" placeholder="턴 이동 (${minNo}~${maxNo}턴)">
@@ -2260,8 +2281,11 @@
               <div class="group-row" id="iosActCover" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">표지 · 띠지 꾸미기</div>
               </div>
+              <div class="group-row" id="iosActQr" style="cursor:pointer">
+                <div class="grow" style="font-weight:550;color:var(--accent)">1회성 암호화 QR로 다른 기기에 보내기</div>
+              </div>
               <div class="group-row" id="iosActHtml" style="cursor:pointer">
-                <div class="grow" style="font-weight:550;color:var(--accent)">단독 소장본 (.html) 파일로 저장 · 공유</div>
+                <div class="grow" style="font-weight:550">단독 소장본 (.html) 파일로 저장 · 공유</div>
               </div>
               <div class="group-row" id="iosActManage" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">삽화 오프라인 보관 · 도서 관리</div>
@@ -2276,6 +2300,7 @@
     $('iosRdSearch').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
     $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); host.innerHTML = ''; renderReader(); };
     $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
+    $('iosActQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('iosActManage').onclick = () => { host.innerHTML = ''; openBookDetailSheet(book); };
   }
@@ -2291,6 +2316,13 @@
             <div class="group">
               <div class="group-row">
                 <div class="grow">
+                  <div style="font-weight:550">1회성 암호화 QR로 폰 · 태블릿 · PC에 보내기</div>
+                  <div class="small sub">시작에 동의할 때만 1회성 종단간 암호화(AES-256) 중계로 전송되며 제작자·서버 저장은 0바이트예요</div>
+                </div>
+                <button class="btn primary" id="dtOpenQr">QR 보내기</button>
+              </div>
+              <div class="group-row">
+                <div class="grow">
                   <div style="font-weight:550">표지 · 도서 정보 꾸미기</div>
                   <div class="small sub">표지 레이아웃·색상·띠지 문구·삽화 표지를 바꿔요</div>
                 </div>
@@ -2299,9 +2331,9 @@
               <div class="group-row">
                 <div class="grow">
                   <div style="font-weight:550">단독 소장본 (.html) 파일로 내보내기</div>
-                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요 (폰으로 보내서 바로 열람 가능)</div>
+                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요 (네트워크 통신 0바이트 파일 이동)</div>
                 </div>
-                <button class="btn primary" id="dtOpenHtml">소장본 .html</button>
+                <button class="btn" id="dtOpenHtml">소장본 .html</button>
               </div>
               <div class="group-row">
                 <div class="grow">
@@ -2331,6 +2363,7 @@
       </div>
     `;
     $('dtBackdrop').onclick = $('dtClose').onclick = () => { host.innerHTML = ''; };
+    $('dtOpenQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('dtOpenCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('dtOpenHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('dtArchiveImgs').onclick = async () => {
@@ -2391,7 +2424,436 @@
     };
   }
 
-  // ---------- 6.5 앱 설치 안내 (100% 로컬 동작 · 외부 서버 통신 0바이트) ----------
+  // ---------- 6.4 동의 기반 1회성 종단간 암호화 QR 기기 전송 (평소 외부 통신 0바이트 · 제작자/서버 저장 0바이트) ----------
+  function fmtByteSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function applyIncomingQrPayload(payload) {
+    if (!payload || typeof payload !== 'object') throw new Error('전송받은 데이터 형식이 올바르지 않아요.');
+    if (payload.crackLibraryBackup && Array.isArray(payload.books)) {
+      await S.importFullBackupPayload(payload);
+      await reloadDataFromIdb();
+      renderMain();
+      return { kind: 'backup', count: payload.books.length };
+    }
+    if (payload.kind === 'singleBook' && payload.book) {
+      if (Array.isArray(payload.customStickers)) {
+        for (const st of payload.customStickers) {
+          if (st?.id && st?.dataUrl) await S.idb.put('stickers', st);
+        }
+      }
+      const norm = P.finalizeBook(payload.book);
+      const r = await upsertImportedBook(norm);
+      openBookReader(r.book.id);
+      return { kind: 'singleBook', book: r.book, updated: r.updated };
+    }
+    if (Array.isArray(payload.turns)) {
+      const norm = P.finalizeBook(payload);
+      const r = await upsertImportedBook(norm);
+      openBookReader(r.book.id);
+      return { kind: 'singleBook', book: r.book, updated: r.updated };
+    }
+    throw new Error('알 수 없는 전송 데이터예요.');
+  }
+
+  function buildQrTransparencyNoticeHtml() {
+    return `
+      <div class="qr-consent-card">
+        <div class="qr-consent-head">
+          <span class="qr-consent-badge">1회성 암호화 전송 안내</span>
+          <strong>아래 시작 버튼을 눌렀을 때만 1회성 암호화 중계 통로가 잠시 열려요</strong>
+        </div>
+        <p class="qr-consent-summary">
+          평소 서재 이용 시에는 외부 통신이 <b>0바이트</b>이며, <b>제작자(운영자) 측 서버·DB·로그 저장은 아예 존재하지 않아요(0%).</b>
+          QR 전송을 시작할 때만 내 브라우저에서 <b>AES-256 종단간 암호화</b>한 조각이 공개 중계 서버를 통해 상대 기기로 <b>저장 없이(Retain=0) 1회 실시간 전달</b>된 뒤 즉시 파기돼요.
+        </p>
+        <details class="qr-more-details">
+          <summary>자세히 보기 (더보기) — 작동 원리 · 무저장 구조 · 한계와 주의사항 투명 공개</summary>
+          <div class="qr-more-body">
+            <div>
+              <b>1. 왜 중계 서버를 거치나요?</b><br>
+              QR 이미지 자체에는 약 2KB(글자 수백 자)밖에 담지 못해요. 수백~수천 턴짜리 책과 표지·형광펜·스티커를 케이블 없이 PC ↔ 아이폰/안드로이드 브라우저끼리 건네주려면 암호화된 조각을 실시간으로 패스해 줄 임시 통로(공개 WebSocket MQTT 브로커: <code>broker.emqx.io</code> / <code>broker.hivemq.com</code>)가 필요해요.
+            </div>
+            <div>
+              <b>2. 제작자 측 &amp; 중계 서버 저장 0바이트 구조</b><br>
+              • <b>제작자 측 무저장(100%)</b>: 이 웹 서재는 순수 정적 페이지(GitHub Pages)로만 돌아가며, 제작자가 운영하는 백엔드 서버·데이터베이스·애널리틱스·전송 기록 자체가 아예 없어요. 내 브라우저에도 QR 코드나 전송 이력을 일절 남기지 않아요.<br>
+              • <b>종단간 암호화(AES-256-GCM)</b>: 8자리 일회용 난수 코드(<code>32^8 ≈ 1조 995억</code> 조합 · <code>PBKDF2 15만 회</code>)로 <b>대화 본문은 물론 책 제목·턴 수까지 전부 내 기기 안에서 암호화</b>한 뒤 내보내요. 중계 브로커도 암호문 외에는 내용을 절대 복호화할 수 없어요.<br>
+              • <b>무보관 · 1회성 즉시 파기</b>: 브로커 보관 옵션을 완전히 끈 상태(<code>Retain=0 · CleanSession=1 · QoS=0</code>)로 통과만 시키며, <b>1대 수신 완료 · 창 닫기 · 3분 경과 시 즉시 소켓 종료 및 메모리 0 덮어쓰기(<code>fill(0)</code>)</b>로 파기돼요. 스캔한 주소의 <code>#qr=...</code> 해시도 열자마자 주소창에서 즉시 지워져요.
+            </div>
+            <div>
+              <b>3. 솔직한 한계 및 주의사항 (꼭 확인해 주세요)</b><br>
+              • <b>네트워크 접속 IP 메타데이터</b>: 채팅 내용과 제목은 암호화되어 누구도 알 수 없지만, QR 전송을 켜 둔 몇 초~3분 동안에는 인터넷 통신 특성상 공개 중계 브로커에 <b>두 기기의 일반 네트워크 접속 정보(IP 주소·접속 시각·암호문 패킷 크기)</b>가 일반 웹사이트 접속처럼 지나가게 돼요.<br>
+              • <b>코드 노출 금지</b>: QR 화면이나 8자리 코드를 공개 게시판·타인에게 보여 주면 유효시간(3분) 안에 첫 1명이 받아갈 수 있으니 반드시 <b>내 기기끼리만 스캔</b>해 주세요.<br>
+              • <b>방화벽 환경</b>: 일부 회사·학교·공공 와이파이에서는 WebSocket 포트(8084/8884)가 차단되어 연결되지 않을 수 있어요.<br>
+              • <b>외부 통신이 단 1바이트도 싫다면</b>: QR 대신 책의 <b>[소장본 .html]</b>이나 설정의 <b>[전체 백업 ZIP 받기]</b> 파일을 에어드롭·케이블·파일 앱으로 직접 옮기면 네트워크 중계를 전혀 거치지 않고 100% 오프라인 파일로 이동할 수 있어요.
+            </div>
+          </div>
+        </details>
+      </div>
+    `;
+  }
+
+  function openQrSyncSheet({ mode = 'send', singleBook = null, autoCode = '' } = {}) {
+    if (!Q) {
+      showToast('QR 모듈을 불러오지 못했어요. 새로고침 후 다시 시도해 주세요.');
+      return;
+    }
+    closeActiveQrSession();
+
+    const canSendAny = Boolean(singleBook || state.books.length > 0);
+    let curTab = (mode === 'receive' || !canSendAny) ? 'receive' : 'send';
+    let sendScope = singleBook ? 'single' : 'all'; // 'all' | 'single'
+    let senderConsented = false; // 명시적으로 시작 버튼을 누르기 전에는 WebSocket 연결 0바이트!
+    let prefillCode = Q.normalizeOneTimeCode(autoCode || '');
+
+    const host = $('sheetHost');
+    const closeSheet = () => {
+      closeActiveQrSession();
+      host.innerHTML = '';
+    };
+
+    function buildOutgoingPayload() {
+      if (sendScope === 'single' && singleBook) {
+        const usedIds = new Set((singleBook.stickers || []).map(s => s.stickerId));
+        const usedCustom = state.customStickers.filter(c => usedIds.has(c.id));
+        return {
+          payloadObj: {
+            kind: 'singleBook',
+            book: singleBook,
+            customStickers: usedCustom,
+          },
+          summary: `『${singleBook.title}』 (${singleBook.stats?.turnCount || 0}턴)`,
+        };
+      }
+      return {
+        payloadObj: {
+          crackLibraryBackup: 1,
+          exportedAt: new Date().toISOString(),
+          prefs: state.prefs,
+          books: state.books,
+          diary: [...state.diaryMap.values()],
+          stickers: state.customStickers,
+        },
+        summary: `전체 서재 (책 ${state.books.length}권 · 일기 ${state.diaryMap.size}개)`,
+      };
+    }
+
+    function renderModalShell() {
+      const inApp = Q.detectInAppBrowser();
+      const inAppBanner = inApp.isInApp ? `
+        <div class="qr-inapp-warn">
+          <strong>인앱 브라우저(${esc(inApp.appName || '앱 내장 뷰어')})에서 열렸어요!</strong>
+          <div>카톡·인스타 등 앱 안쪽 브라우저에서 받으면 앱을 닫을 때 서재 데이터가 지워질 수 있어요. 내 폰에 영구 소장하려면 기본 브라우저(아이폰 <b>Safari</b> · 안드로이드 <b>Chrome</b>)에서 열어 주세요.</div>
+          ${inApp.isAndroid ? `<div style="margin-top:7px"><button type="button" class="btn primary small" id="qrOpenExtChrome">안드로이드 Chrome으로 바로 열기</button></div>` : ''}
+        </div>
+      ` : '';
+
+      let scopeBarHtml = '';
+      if (curTab === 'send' && singleBook && state.books.length > 1) {
+        scopeBarHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span class="small sub">보낼 범위</span>
+            <div class="seg" id="qrScopeSeg">
+              <button type="button" data-sc="single" class="${sendScope === 'single' ? 'on' : ''}">이 책 1권만</button>
+              <button type="button" data-sc="all" class="${sendScope === 'all' ? 'on' : ''}">전체 서재 (${state.books.length}권)</button>
+            </div>
+          </div>
+        `;
+      }
+
+      let bodyInnerHtml = '';
+      if (curTab === 'send') {
+        if (!canSendAny) {
+          bodyInnerHtml = `
+            <div class="empty-state" style="padding:22px 12px">
+              <h3 style="font-size:15px">아직 보낼 책이 서재에 없어요</h3>
+              <p class="small sub">먼저 채팅 파일을 불러오거나, 위에서 <b>[QR · 코드로 받기]</b> 탭을 눌러 다른 기기에서 책을 받아 보세요.</p>
+            </div>
+          `;
+        } else if (!senderConsented) {
+          const preview = buildOutgoingPayload();
+          const approxBytes = new TextEncoder().encode(JSON.stringify(preview.payloadObj)).length;
+          bodyInnerHtml = `
+            ${scopeBarHtml}
+            <div class="group">
+              <div class="group-row">
+                <div class="grow">
+                  <div style="font-weight:620">${esc(preview.summary)}</div>
+                  <div class="small sub">예상 원본 크기 약 ${fmtByteSize(approxBytes)} (전송 시 gzip 압축 + AES-256 암호화 적용 · 현재 중계 서버 미연결 상태)</div>
+                </div>
+                <span class="tag">대기 중 (0 B)</span>
+              </div>
+            </div>
+            <button type="button" class="btn primary big" id="qrAgreeStartSend" style="width:100%;justify-content:center;padding:11px 16px;font-weight:650">
+              위 설명 확인 · 1회성 암호화 QR 생성하기
+            </button>
+            <div class="small sub" style="text-align:center">
+              중계 연결 없이 파일로 직접 옮기려면 책의 <b>[소장본 .html]</b> 또는 설정의 <b>[전체 백업 ZIP 받기]</b>를 이용해 주세요.
+            </div>
+          `;
+        } else {
+          bodyInnerHtml = `
+            ${scopeBarHtml}
+            <div class="qr-box-wrap" id="qrLiveSendBox">
+              <div class="small sub">1회용 8자리 암호화 키와 QR을 준비하는 중…</div>
+            </div>
+          `;
+        }
+      } else {
+        bodyInnerHtml = `
+          ${inAppBanner}
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div class="small sub" style="line-height:1.55">
+              보내는 기기(PC·폰·태블릿) 화면에 띄운 <b>QR을 기본 카메라로 스캔</b>하거나, 아래에 <b>8자리 일회용 코드</b>를 입력한 뒤 시작 버튼을 눌러 주세요. (버튼을 누르기 전까지는 외부 서버에 연결되지 않아요)
+            </div>
+            <input class="inp qr-pin-input" id="qrRxCodeInp" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="11" placeholder="ABCD - 2345" value="${esc(Q.formatTransferCode(prefillCode))}">
+            <button type="button" class="btn primary big" id="qrAgreeStartRx" style="width:100%;justify-content:center;padding:11px 16px;font-weight:650">
+              위 설명 확인 · 암호화 연결로 지금 받기
+            </button>
+            <div id="qrLiveRxStatus" class="small sub" style="text-align:center;min-height:20px"></div>
+            <div class="prog-bar" id="qrRxProgWrap" hidden><i id="qrRxProgFill" style="width:0%"></i></div>
+          </div>
+        `;
+      }
+
+      host.innerHTML = `
+        <div class="sheet-backdrop" id="qrBackdrop">
+          <div class="sheet" style="max-width:520px" onclick="event.stopPropagation()">
+            <div class="sheet-hd">
+              <h3>1회성 암호화 QR 기기 전송</h3>
+              <button type="button" class="tbtn icon" id="qrHeadClose" aria-label="닫기">✕</button>
+            </div>
+            <div class="sheet-bd" style="display:flex;flex-direction:column;gap:13px">
+              <div class="seg" id="qrModeSeg" style="display:flex;width:100%">
+                <button type="button" style="flex:1" data-qm="send" class="${curTab === 'send' ? 'on' : ''}">다른 기기로 보내기</button>
+                <button type="button" style="flex:1" data-qm="receive" class="${curTab === 'receive' ? 'on' : ''}">QR · 코드로 받기</button>
+              </div>
+              ${buildQrTransparencyNoticeHtml()}
+              ${bodyInnerHtml}
+            </div>
+            <div class="sheet-ft">
+              <button type="button" class="btn" id="qrFootClose">닫기 (연결 즉시 종료)</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      $('qrBackdrop').onclick = closeSheet;
+      $('qrHeadClose').onclick = closeSheet;
+      $('qrFootClose').onclick = closeSheet;
+
+      $('qrModeSeg').onclick = e => {
+        const nextM = e.target.dataset?.qm;
+        if (!nextM || nextM === curTab) return;
+        closeActiveQrSession();
+        senderConsented = false;
+        curTab = nextM;
+        renderModalShell();
+      };
+
+      if ($('qrScopeSeg')) {
+        $('qrScopeSeg').onclick = e => {
+          const sc = e.target.dataset?.sc;
+          if (!sc || sc === sendScope) return;
+          closeActiveQrSession();
+          sendScope = sc;
+          renderModalShell();
+          if (senderConsented) bootSender();
+        };
+      }
+
+      if ($('qrOpenExtChrome')) {
+        $('qrOpenExtChrome').onclick = () => {
+          const codeNow = Q.normalizeOneTimeCode($('qrRxCodeInp')?.value || prefillCode);
+          const target = codeNow.length === 8
+            ? `${location.origin}${location.pathname}#qr=${codeNow}`
+            : `${location.origin}${location.pathname}`;
+          Q.openExternalChromeOnAndroid(target);
+        };
+      }
+
+      if ($('qrAgreeStartSend')) {
+        $('qrAgreeStartSend').onclick = () => {
+          senderConsented = true;
+          renderModalShell();
+          bootSender();
+        };
+      }
+
+      if ($('qrRxCodeInp')) {
+        const inp = $('qrRxCodeInp');
+        inp.oninput = () => {
+          const norm = Q.normalizeOneTimeCode(inp.value);
+          prefillCode = norm;
+          inp.value = Q.formatTransferCode(norm);
+        };
+        inp.onkeydown = e => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            $('qrAgreeStartRx')?.click();
+          }
+        };
+      }
+
+      if ($('qrAgreeStartRx')) {
+        $('qrAgreeStartRx').onclick = () => bootReceiver();
+      }
+    }
+
+    async function bootSender() {
+      closeActiveQrSession();
+      const box = $('qrLiveSendBox');
+      if (!box) return;
+      try {
+        const { payloadObj, summary } = buildOutgoingPayload();
+        const sess = await Q.startSenderSession({
+          payloadObj,
+          summary,
+          onState: st => {
+            const statusEl = $('qrSendPhaseTxt');
+            const barWrap = $('qrSendProgWrap');
+            const barFill = $('qrSendProgFill');
+            if (!statusEl) return;
+            if (st.phase === 'connecting') {
+              statusEl.textContent = '암호화 임시 중계 채널을 여는 중…';
+            } else if (st.phase === 'waiting') {
+              statusEl.textContent = '연결 준비 완료! 받는 기기(폰·태블릿) 카메라로 스캔하거나 8자리 코드를 입력해 주세요 (3분 후 자동 파기)';
+            } else if (st.phase === 'preparing') {
+              statusEl.textContent = '받는 기기 확인됨 · 데이터를 압축하고 AES-256으로 암호화하는 중…';
+              if (barWrap) barWrap.hidden = false;
+              if (barFill) barFill.style.width = '4%';
+            } else if (st.phase === 'sending') {
+              statusEl.textContent = `종단간 암호화 전송 중… (${st.progress || 0}%)`;
+              if (barWrap) barWrap.hidden = false;
+              if (barFill) barFill.style.width = `${st.progress || 0}%`;
+            } else if (st.phase === 'done') {
+              statusEl.textContent = '✓ 1회 전송 완료! 중계 연결과 임시 암호화 버퍼를 즉시 파기했어요.';
+              if (barWrap) barWrap.hidden = false;
+              if (barFill) barFill.style.width = '100%';
+              showToast('다른 기기로 암호화 전송을 완료하고 연결을 닫았어요!');
+            } else if (st.phase === 'expired' || st.phase === 'error') {
+              statusEl.textContent = st.message || '연결이 종료되었어요.';
+            }
+          },
+        });
+        activeQrSession = sess;
+        if (!$('qrLiveSendBox')) { sess.close(); return; }
+
+        $('qrLiveSendBox').innerHTML = `
+          <div class="small" style="font-weight:620">${esc(summary)} · 원본 ${fmtByteSize(sess.rawBytesLength)}</div>
+          <div class="qr-svg-card">${sess.qrSvg}</div>
+          <div class="qr-code-pill" title="일회용 8자리 암호화 키">${esc(sess.formattedCode)}</div>
+          <div id="qrSendPhaseTxt" class="small sub" style="max-width:410px;line-height:1.5">암호화 임시 중계 채널을 여는 중…</div>
+          <div class="prog-bar" id="qrSendProgWrap" style="width:100%" hidden><i id="qrSendProgFill" style="width:0%"></i></div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;justify-content:center;margin-top:2px">
+            <button type="button" class="btn small" id="qrCopyCodeBtn">8자리 코드 복사</button>
+            <button type="button" class="btn small" id="qrCopyLinkBtn">일회용 링크 복사</button>
+            <button type="button" class="btn small" id="qrRegenBtn">새 QR 재발급</button>
+            <button type="button" class="btn danger small" id="qrStopNowBtn">연결 즉시 끊기</button>
+          </div>
+        `;
+
+        $('qrCopyCodeBtn').onclick = async () => {
+          try { await navigator.clipboard.writeText(sess.code); showToast('8자리 일회용 코드를 복사했어요!'); } catch (_) {}
+        };
+        $('qrCopyLinkBtn').onclick = async () => {
+          try { await navigator.clipboard.writeText(sess.qrUrl); showToast('일회용 전송 링크를 복사했어요! (내 기기에서만 열어 주세요)'); } catch (_) {}
+        };
+        $('qrRegenBtn').onclick = () => bootSender();
+        $('qrStopNowBtn').onclick = () => {
+          closeActiveQrSession();
+          senderConsented = false;
+          renderModalShell();
+          showToast('중계 연결을 즉시 끊고 일회용 키를 파기했어요.');
+        };
+      } catch (err) {
+        if ($('qrLiveSendBox')) {
+          $('qrLiveSendBox').innerHTML = `<div class="small" style="color:var(--down)">오류: ${esc(err.message || err)}</div>`;
+        }
+      }
+    }
+
+    async function bootReceiver() {
+      closeActiveQrSession();
+      const rawInput = $('qrRxCodeInp')?.value || prefillCode;
+      const cleanCode = Q.normalizeOneTimeCode(rawInput);
+      const statusEl = $('qrLiveRxStatus');
+      const progWrap = $('qrRxProgWrap');
+      const progFill = $('qrRxProgFill');
+      const btn = $('qrAgreeStartRx');
+
+      if (cleanCode.length !== 8) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:var(--down)">보내는 화면에 적힌 8자리 일회용 코드(영문·숫자)를 입력해 주세요.</span>`;
+        $('qrRxCodeInp')?.focus();
+        return;
+      }
+
+      if (btn) btn.disabled = true;
+      if (progWrap) progWrap.hidden = false;
+      if (progFill) progFill.style.width = '3%';
+
+      try {
+        activeQrSession = await Q.startReceiverSession({
+          code: cleanCode,
+          onState: st => {
+            if (!statusEl) return;
+            if (st.phase === 'connecting') {
+              statusEl.textContent = '암호화 중계 채널에 연결하는 중…';
+            } else if (st.phase === 'handshaking') {
+              statusEl.textContent = '보내는 기기와 암호화 키를 대조하는 중…';
+              if (progFill) progFill.style.width = '6%';
+            } else if (st.phase === 'receiving') {
+              statusEl.textContent = `${st.summary ? `${st.summary} · ` : ''}암호화 조각 수신 및 복호화 중… (${st.progress || 0}%)`;
+              if (progFill) progFill.style.width = `${st.progress || 0}%`;
+            } else if (st.phase === 'done') {
+              statusEl.textContent = '✓ 복호화 및 서재 저장 완료! 중계 연결을 즉시 닫았어요.';
+              if (progFill) progFill.style.width = '100%';
+            } else if (st.phase === 'error') {
+              statusEl.innerHTML = `<span style="color:var(--down)">${esc(st.message || '전송에 실패했어요.')}</span>`;
+              if (btn) btn.disabled = false;
+            }
+          },
+          onPayload: async payload => {
+            const res = await applyIncomingQrPayload(payload);
+            closeSheet();
+            if (res.kind === 'backup') {
+              showToast(`암호화 QR로 서재 도서 ${res.count}권을 안전하게 받았어요!`);
+            } else if (res.book) {
+              showToast(`암호화 QR로 『${res.book.title}』 책을 안전하게 받았어요!`);
+            }
+          },
+        });
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:var(--down)">${esc(err.message || err)}</span>`;
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    renderModalShell();
+  }
+
+  function checkUrlQrHash() {
+    const h = String(location.hash || '');
+    const m = h.match(/^#qr=([A-Za-z0-9_-]{6,16})$/i);
+    if (!m) return;
+    const scannedCode = Q.normalizeOneTimeCode(m[1]);
+    // 주소창과 브라우저 히스토리에서 일회용 코드 해시(#qr=...)를 즉시 소거
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+    } catch (_) {
+      location.hash = '';
+    }
+    if (scannedCode) {
+      // 자동 연결하지 않고 먼저 안내문·더보기 설명을 확인할 수 있도록 동의 대기 상태로 시트 오픈
+      openQrSyncSheet({ mode: 'receive', autoCode: scannedCode });
+    }
+  }
+
+  // ---------- 6.5 앱 설치 안내 (평소 외부 서버 통신 0바이트 · 100% 내 기기 로컬) ----------
   function syncInstallButtonsVisibility() {
     const sideBtn = $('btnInstallAppSide');
     if (sideBtn) sideBtn.hidden = isRunningStandalone();
@@ -2491,12 +2953,22 @@
         ${pcFolderSection}
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '2.' : '1.'} 파일 백업 & 다른 기기(폰 · 태블릿 · PC)로 옮기기</div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '2.' : '1.'} 파일 백업 & 다른 기기(아이폰 · 안드로이드 · 태블릿 · PC)로 옮기기</div>
           <div class="group">
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip)</div>
-                <div class="small sub">외부 서버를 전혀 거치지 않고 지금 서재의 책 ${state.books.length}권과 일기 ${state.diaryMap.size}개, 커스텀 스티커 ${state.customStickers.length}개를 ZIP 파일 하나로 묶어 저장해요. 에어드롭·파일 앱·카톡 나에게 보내기로 폰에 옮긴 뒤 불러오면 그대로 복원돼요!</div>
+                <div style="font-weight:550">1회성 종단간 암호화 QR · 코드 전송 (케이블 없이 PC ↔ 폰 이동)</div>
+                <div class="small sub">시작 버튼을 눌렀을 때만 8자리 일회용 키(<code>AES-256</code>)로 암호화해 무저장(<code>Retain=0</code>) 임시 중계로 1회 전달하고 즉시 파기해요. 제작자 측 서버·DB 저장은 0%이며, 중계 주의사항은 창 안의 <b>[자세히 보기]</b>에 투명하게 공개되어 있어요.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="btn" id="stQrReceive">코드로 받기</button>
+                <button class="btn primary" id="stQrSend">QR로 보내기</button>
+              </div>
+            </div>
+            <div class="group-row">
+              <div class="grow">
+                <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip · 외부 통신 0바이트)</div>
+                <div class="small sub">중계 서버조차 전혀 거치지 않고 지금 서재의 책 ${state.books.length}권과 일기 ${state.diaryMap.size}개, 커스텀 스티커 ${state.customStickers.length}개를 ZIP 파일 하나로 묶어 저장해요. 에어드롭·파일 앱·케이블로 옮긴 뒤 불러오면 그대로 복원돼요!</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 ${canShareFiles() ? `<button class="btn" id="stShareZip">파일 공유</button>` : ''}
@@ -2549,10 +3021,10 @@
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">외부 서버 통신 0바이트 · 100% 내 기기 로컬 보호</div>
-                <div class="small sub">외부 중계 서버·QR 전송 서버·애널리틱스·추적 코드가 단 한 줄도 들어 있지 않아요. 내 모든 채팅 로그와 일기는 오직 내 브라우저와 내 파일 안에서만 처리돼요.</div>
+                <div style="font-weight:550">평소 외부 통신 0바이트 · 제작자 측 서버/DB 저장 0%</div>
+                <div class="small sub">제작자가 운영하는 수집 서버·DB·애널리틱스·추적 코드는 단 한 줄도 없으며 모든 데이터는 내 기기 로컬에만 보관돼요. <b>[QR 전송]</b>도 사용자가 설명을 확인하고 시작 버튼을 눌렀을 때만 무저장(<code>Retain=0</code>) 종단간 암호화 중계를 1회성으로 잠시 거쳐요.</div>
               </div>
-              <span class="tag green">100% 로컬 · 안전</span>
+              <span class="tag green">무저장 · 투명 공개</span>
             </div>
           </div>
         </div>
@@ -2568,6 +3040,8 @@
     };
     $('stImportBtn').onclick = () => $('fileInput').click();
     $('stInstallApp').onclick = triggerAppInstall;
+    $('stQrSend').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
+    $('stQrReceive').onclick = () => openQrSyncSheet({ mode: 'receive' });
     $('stExportZip').onclick = async () => {
       const blob = await S.exportFullBackupZip();
       S.downloadBlob(blob, `크랙라이브러리_전체백업_${fmtYmd(new Date())}.zip`);
@@ -2701,9 +3175,16 @@
       if (isMobileViewport()) setSideCollapsed(true);
       $('fileInput').click();
     };
+    if ($('btnQrSide')) {
+      $('btnQrSide').onclick = () => {
+        if (isMobileViewport()) setSideCollapsed(true);
+        openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
+      };
+    }
     if ($('btnInstallAppSide')) {
       $('btnInstallAppSide').onclick = triggerAppInstall;
     }
+    window.addEventListener('hashchange', checkUrlQrHash);
     window.addEventListener('beforeinstallprompt', e => {
       deferredInstallPrompt = e;
       syncInstallButtonsVisibility();
@@ -2783,7 +3264,7 @@
       }
       if (e.key === 'Escape') {
         if ($('lightboxHost').innerHTML) { $('lightboxHost').innerHTML = ''; return; }
-        if ($('sheetHost').innerHTML) { $('sheetHost').innerHTML = ''; return; }
+        if ($('sheetHost').innerHTML) { closeActiveQrSession(); $('sheetHost').innerHTML = ''; return; }
         if ($('popoverHost').innerHTML) { closePopovers(); return; }
         if (state.readingBookId) { setNav('all'); return; }
       }
@@ -2859,10 +3340,25 @@
       await reloadDataFromIdb();
     }
 
+    // 이전 버전에서 이미 불러왔던 부분 저장 도서(본문 내 #392 등 실제 턴 번호가 있는 책)의 회차·턴 번호 자동 보정 (형광펜·스티커 100% 보존)
+    let repairedAnyTurns = false;
+    for (const b of state.books) {
+      if (!b.turnAuditV12) {
+        const changed = P.auditBookEmbeddedTurns(b);
+        b.turnAuditV12 = true;
+        if (changed) {
+          await S.saveBook(b);
+          repairedAnyTurns = true;
+        }
+      }
+    }
+    if (repairedAnyTurns) await reloadDataFromIdb();
+
     wireGlobalEvents();
     syncInstallButtonsVisibility();
     syncIosTabbar();
     renderMain();
+    checkUrlQrHash();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
       let refreshing = false;
@@ -2873,7 +3369,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-11').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-12').then(reg => reg.update()).catch(() => {});
     }
   }
 

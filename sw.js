@@ -1,19 +1,20 @@
-/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 100% 로컬 오프라인 지원 Service Worker (v9) */
-const CACHE_NAME = 'crack-library-shell-v11';
+/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 100% 로컬 오프라인 지원 Service Worker (v12) */
+const CACHE_NAME = 'crack-library-shell-v12';
 const ASSETS = [
   './',
   './index.html',
-  './mac.css?v=20261226-11',
-  './app.css?v=20261226-11',
-  './app.js?v=20261226-11',
-  './manifest.webmanifest?v=20261226-11',
-  './icons/icon.svg?v=20261226-11',
-  './icons/icon-192.png?v=20261226-11',
+  './mac.css?v=20261226-12',
+  './app.css?v=20261226-12',
+  './app.js?v=20261226-12',
+  './manifest.webmanifest?v=20261226-12',
+  './icons/icon.svg?v=20261226-12',
+  './icons/icon-192.png?v=20261226-12',
   './icons/icon-512.png',
-  './lib/parser.js?v=20261226-11',
-  './lib/storage.js?v=20261226-11',
-  './lib/stickers.js?v=20261226-11',
-  './lib/standalone.js?v=20261226-11',
+  './lib/parser.js?v=20261226-12',
+  './lib/storage.js?v=20261226-12',
+  './lib/stickers.js?v=20261226-12',
+  './lib/standalone.js?v=20261226-12',
+  './lib/qr-sync.js?v=20261226-12',
 ];
 
 self.addEventListener('install', e => {
