@@ -1590,7 +1590,7 @@
               <h3>표지 · 도서 정보 꾸미기</h3>
               <span style="width:42px"></span>
             </div>
-            <div class="sheet-bd" style="display:grid;grid-template-columns:230px 1fr;gap:22px;align-items:start">
+            <div class="sheet-bd cov-sheet-grid">
               <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
                 <div class="book-cover-wrap" style="width:196px">${renderBookCoverArt(previewBook)}</div>
                 <span class="small sub">실제 서재 표지 미리보기</span>
@@ -2047,27 +2047,47 @@
     $('popoverHost').innerHTML = '';
   }
 
+  function isMobileViewport() {
+    return window.innerWidth <= 860;
+  }
+
+  function setSideCollapsed(collapsed) {
+    $('app').classList.toggle('side-collapsed', collapsed);
+    $('btnExpandSide').hidden = !collapsed;
+    if ($('sideBackdrop')) {
+      $('sideBackdrop').hidden = collapsed || !isMobileViewport();
+    }
+  }
+
   // ---------- 이벤트 바인딩 & 크랙 유저스크립트 postMessage 브릿지 ----------
   function wireGlobalEvents() {
     // 사이드바 네비게이션
     $('sidebar').addEventListener('click', e => {
       const navBtn = e.target.closest('.nav[data-nav]');
-      if (navBtn) setNav(navBtn.dataset.nav);
+      if (navBtn) {
+        setNav(navBtn.dataset.nav);
+        if (isMobileViewport()) setSideCollapsed(true);
+      }
     });
     $('btnSideFolder').onclick = () => {
+      if (isMobileViewport()) setSideCollapsed(true);
       if (!S.getFolderName() && state.folderStatus.state === 'needs-permission') handleReconnectFolder();
       else if (!S.getFolderName()) handleConnectFolder();
       else setNav('settings');
     };
-    $('btnImportMain').onclick = () => $('fileInput').click();
+    $('btnImportMain').onclick = () => {
+      if (isMobileViewport()) setSideCollapsed(true);
+      $('fileInput').click();
+    };
     $('btnBackToLib').onclick = () => setNav('all');
 
     const toggleSide = () => {
-      const collapsed = $('app').classList.toggle('side-collapsed');
-      $('btnExpandSide').hidden = !collapsed;
+      const nextCollapsed = !$('app').classList.contains('side-collapsed');
+      setSideCollapsed(nextCollapsed);
     };
     $('btnCollapseSide').onclick = toggleSide;
     $('btnExpandSide').onclick = toggleSide;
+    if ($('sideBackdrop')) $('sideBackdrop').onclick = () => setSideCollapsed(true);
 
     // 파일 인풋
     $('fileInput').onchange = async e => { await handleFiles(e.target.files); e.target.value = ''; };
@@ -2135,6 +2155,9 @@
     });
 
     window.addEventListener('resize', () => {
+      if ($('sideBackdrop')) {
+        $('sideBackdrop').hidden = $('app').classList.contains('side-collapsed') || !isMobileViewport();
+      }
       if (state.readingBookId && (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1')) {
         const book = state.books.find(b => b.id === state.readingBookId);
         if (book) updatePagedMetrics(P.splitBookChapters(book, state.prefs.turnsPerChapter));
@@ -2185,6 +2208,7 @@
     }
 
     wireGlobalEvents();
+    if (isMobileViewport()) setSideCollapsed(true);
     renderMain();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {

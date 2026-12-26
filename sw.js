@@ -1,5 +1,5 @@
 /* 크랙 라이브러리 — 오프라인 실행 지원 Service Worker */
-const CACHE_NAME = 'crack-library-shell-v1';
+const CACHE_NAME = 'crack-library-shell-v2';
 const ASSETS = [
   './',
   './index.html',

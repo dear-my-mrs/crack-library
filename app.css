@@ -9,10 +9,19 @@
   display: grid;
   grid-template-columns: var(--side-w) 1fr;
   height: 100vh;
+  height: 100dvh;
   transition: grid-template-columns .18s ease;
 }
 .app.side-collapsed { grid-template-columns: 0px 1fr; }
 .app.side-collapsed .sidebar { padding: 0; border-right: 0; overflow: hidden; opacity: 0; pointer-events: none; }
+.side-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 490;
+  background: rgba(0, 0, 0, .28);
+  backdrop-filter: blur(1.5px);
+  -webkit-backdrop-filter: blur(1.5px);
+}
 
 /* ---------- macOS 소스 리스트 사이드바 ---------- */
 .sidebar {
@@ -132,6 +141,7 @@
   flex-direction: column;
   min-width: 0;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   position: relative;
 }
@@ -830,6 +840,7 @@
   position: absolute;
   pointer-events: auto;
   user-select: none;
+  touch-action: none;
   cursor: grab;
   transform-origin: center center;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .14));
@@ -1045,15 +1056,95 @@
   box-shadow: 0 20px 60px rgba(0, 0, 0, .6);
 }
 
+.cov-sheet-grid {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  gap: 22px;
+  align-items: start;
+}
+
+@media (hover: none) {
+  .book-hover-bar { opacity: 1; transform: none; }
+}
+
 @media (max-width: 860px) {
-  .app { grid-template-columns: 1fr; }
+  .app,
+  .app.side-collapsed {
+    grid-template-columns: 1fr !important;
+  }
   .sidebar {
     position: fixed;
     inset: 0 auto 0 0;
-    width: 240px;
+    width: 248px;
+    max-width: 82vw;
+    height: 100vh;
+    height: 100dvh;
     z-index: 500;
-    box-shadow: 12px 0 40px rgba(0, 0, 0, .3);
+    box-shadow: 12px 0 40px rgba(0, 0, 0, .32);
+    transition: transform .2s cubic-bezier(.2, .85, .3, 1), opacity .18s ease;
   }
-  .app.side-collapsed .sidebar { transform: translateX(-100%); }
-  .diary-layout, .quote-studio-grid { grid-template-columns: 1fr; }
+  .app.side-collapsed .sidebar {
+    padding: 13px 10px 12px;
+    transform: translateX(-105%);
+    opacity: 0;
+    pointer-events: none;
+    box-shadow: none;
+  }
+  .toolbar {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .view-scroll {
+    padding: 14px 14px calc(36px + env(safe-area-inset-bottom, 0px));
+  }
+  .books-grid {
+    grid-template-columns: repeat(auto-fill, minmax(142px, 1fr));
+    gap: 18px 14px;
+  }
+  .reader-drawer {
+    position: absolute;
+    inset: 0 auto 0 0;
+    max-width: 82vw;
+    height: 100%;
+    z-index: 40;
+    box-shadow: 10px 0 30px rgba(0, 0, 0, .24);
+  }
+  .reader-scroll-wrap {
+    padding: 14px 10px calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+  .novel-paper {
+    padding: 28px 18px 46px;
+  }
+  .aa-popover {
+    right: 10px;
+    left: 10px;
+    width: auto;
+    max-width: 360px;
+    margin-left: auto;
+  }
+  .sticker-tray {
+    right: 10px;
+    left: 10px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-width: 360px;
+    margin-left: auto;
+  }
+  .hl-popover {
+    max-width: calc(100vw - 20px);
+    flex-wrap: wrap;
+  }
+  .quote-preview-card {
+    width: 100%;
+    max-width: 440px;
+    padding: 26px 22px 22px;
+  }
+  .diary-page {
+    padding: 18px 16px 28px;
+  }
+  .diary-layout,
+  .quote-studio-grid,
+  .cov-sheet-grid {
+    grid-template-columns: 1fr;
+  }
 }
