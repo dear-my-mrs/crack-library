@@ -2201,9 +2201,9 @@
               <div class="group-row">
                 <div class="grow">
                   <div style="font-weight:550">본문 삽화 이미지까지 파일 안에 영구 박제 (${imgCount}장)</div>
-                  <div class="small sub">켜면 크랙 원본 링크가 만료돼도 그림이 안 깨져요 (대신 사진 수만큼 파일 용량이 커져요)</div>
+                  <div class="small sub">크랙 페인터(AI 삽화)와 본문 상황 이미지까지 파일 하나에 통째로 구워 넣어, 나중에 링크가 만료되거나 다른 기기·오프라인에서 열어도 그림이 평생 깨지지 않아요!</div>
                 </div>
-                <input type="checkbox" class="switch" id="expEmbedSwitch" ${imgCount > 0 && imgCount <= 60 ? 'checked' : ''}>
+                <input type="checkbox" class="switch" id="expEmbedSwitch" ${imgCount > 0 ? 'checked' : ''}>
               </div>
             </div>
             <div id="expProgBox" class="small sub" style="margin-top:10px" hidden></div>
@@ -3369,7 +3369,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-12').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-13').then(reg => reg.update()).catch(() => {});
     }
   }
 

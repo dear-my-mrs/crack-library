@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         크랙 라이브러리 연동
 // @namespace    https://github.com/dear-my-mrs/crack-library
-// @version      1.1.2
-// @icon         data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='5.5' x2='0' y2='122.5' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%232C9BFF'/%3E%3Cstop offset='1' stop-color='%23047CFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M122.5 64.0 L122.4 68.9 L122.0 73.2 L121.5 77.2 L120.7 81.1 L119.7 84.8 L118.4 88.4 L117.0 91.9 L115.3 95.2 L113.5 98.3 L111.4 101.3 L109.1 104.1 L106.7 106.7 L104.1 109.1 L101.3 111.4 L98.3 113.5 L95.2 115.3 L91.9 117.0 L88.4 118.4 L84.8 119.7 L81.1 120.7 L77.2 121.5 L73.2 122.0 L68.9 122.4 L64.0 122.5 L59.1 122.4 L54.8 122.0 L50.8 121.5 L46.9 120.7 L43.2 119.7 L39.6 118.4 L36.1 117.0 L32.8 115.3 L29.7 113.5 L26.7 111.4 L23.9 109.1 L21.3 106.7 L18.9 104.1 L16.6 101.3 L14.5 98.3 L12.7 95.2 L11.0 91.9 L9.6 88.4 L8.3 84.8 L7.3 81.1 L6.5 77.2 L6.0 73.2 L5.6 68.9 L5.5 64.0 L5.6 59.1 L6.0 54.8 L6.5 50.8 L7.3 46.9 L8.3 43.2 L9.6 39.6 L11.0 36.1 L12.7 32.8 L14.5 29.7 L16.6 26.7 L18.9 23.9 L21.3 21.3 L23.9 18.9 L26.7 16.6 L29.7 14.5 L32.8 12.7 L36.1 11.0 L39.6 9.6 L43.2 8.3 L46.9 7.3 L50.8 6.5 L54.8 6.0 L59.1 5.6 L64.0 5.5 L68.9 5.6 L73.2 6.0 L77.2 6.5 L81.1 7.3 L84.8 8.3 L88.4 9.6 L91.9 11.0 L95.2 12.7 L98.3 14.5 L101.3 16.6 L104.1 18.9 L106.7 21.3 L109.1 23.9 L111.4 26.7 L113.5 29.7 L115.3 32.8 L117.0 36.1 L118.4 39.6 L119.7 43.2 L120.7 46.9 L121.5 50.8 L122.0 54.8 L122.4 59.1Z' fill='url%28%23g%29'/%3E%3Cpath d='M64 32c-19.9 0-36 13-36 29.3 0 9.2 5.1 17.4 13.1 22.8L38 96.5l14.9-7.6c3.5.9 7.2 1.3 11.1 1.3 19.9 0 36-13 36-29S83.9 32 64 32z' fill='%23fff'/%3E%3Cpath d='M48 50.5c4.8-.8 10.6.2 16 3.5 5.4-3.3 11.2-4.3 16-3.5v20.5c-4.8-.8-10.6.2-16 3.5-5.4-3.3-11.2-4.3-16-3.5z' fill='none' stroke='%231688FF' stroke-width='5.2' stroke-linejoin='round'/%3E%3Cpath d='M64 54v20.5' fill='none' stroke='%231688FF' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E
-// @description  크랙(crack.wrtn.ai) 2,000턴+ 장편 채팅 내역도 1턴부터 빠짐없이 읽어 macOS 웹소설 리더·다이어리 「크랙 라이브러리」 서재로 보내거나 파일로 저장해요.
+// @version      1.2.0
+// @icon         data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='5.5' x2='0' y2='122.5' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%232C9BFF'/%3E%3Cstop offset='1' stop-color='%23047CFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M122.5 64.0 L122.4 68.9 L122.0 73.2 L121.5 77.2 L120.7 81.1 L119.7 84.8 L118.4 88.4 L117.0 91.9 L115.3 95.2 L113.5 98.3 L111.4 101.3 L109.1 104.1 L106.7 106.7 L104.1 109.1 L101.3 111.4 L98.3 113.5 L95.2 115.3 L91.9 117.0 L88.4 118.4 L84.8 119.7 L81.1 120.7 L77.2 121.5 L73.2 122.0 L68.9 122.4 L64.0 122.5 L59.1 122.4 L54.8 122.0 L50.8 121.5 L46.9 120.7 L43.2 119.7 L39.6 118.4 L36.1 117.0 L32.8 115.3 L29.7 113.5 L26.7 111.4 L23.9 109.1 L21.3 106.7 L18.9 104.1 L16.6 101.3 L14.5 98.3 L12.7 95.2 L11.0 91.9 L9.6 88.4 L8.3 84.8 L7.3 81.1 L6.5 77.2 L6.0 73.2 L5.6 68.9 L5.5 64.0 L5.6 59.1 L6.0 54.8 L6.5 50.8 L7.3 46.9 L8.3 43.2 L9.6 39.6 L11.0 36.1 L12.7 32.8 L14.5 29.7 L16.6 26.7 L18.9 23.9 L21.3 21.3 L23.9 18.9 L26.7 16.6 L29.7 14.5 L32.8 12.7 L36.1 11.0 L39.6 9.6 L43.2 8.3 L46.9 7.3 L50.8 6.5 L54.8 6.0 L59.1 5.6 L64.0 5.5 L68.9 5.6 L73.2 6.0 L77.2 6.5 L81.1 7.3 L84.8 8.3 L88.4 9.6 L91.9 11.0 L95.2 12.7 L98.3 14.5 L101.3 16.6 L104.1 18.9 L106.7 21.3 L109.1 23.9 L111.4 26.7 L113.5 29.7 L115.3 32.8 L117.0 36.1 L118.4 39.6 L119.7 43.2 L120.7 46.9 L121.5 50.8 L122.0 54.8 L122.4 59.1Z' fill='url%28%23g%29'/%3E%3Cpath d='M28.5 38.5C39.5 34.8 50.8 36.6 60.5 43.2V91.8C50.8 85.4 39.5 83.8 28.5 87.4C26 88.2 24 86.4 24 83.8V42.4C24 40.3 25.9 39.4 28.5 38.5Z' fill='%23fff'/%3E%3Cpath d='M99.5 38.5C88.5 34.8 77.2 36.6 67.5 43.2V91.8C77.2 85.4 88.5 83.8 99.5 87.4C102 88.2 104 86.4 104 83.8V42.4C104 40.3 102.1 39.4 99.5 38.5Z' fill='%23fff'/%3E%3C/svg%3E
+// @description  크랙(crack.wrtn.ai) 2,000턴+ 장편 채팅과 크랙 페인터(AI 삽화)까지 1턴부터 빠짐없이 읽어 macOS 웹소설 리더·다이어리 「크랙 라이브러리」 서재로 보내거나 파일로 저장해요.
 // @author       dear-my-mrs
 // @match        https://crack.wrtn.ai/*
 // @downloadURL  https://raw.githubusercontent.com/dear-my-mrs/crack-library/main/userscript/crack-library.user.js
@@ -21,6 +21,7 @@
   const API = 'https://crack-api.wrtn.ai/crack-gen';
   const PAGE_LIMITS = [500, 200, 100];
   const ROW_MARK = 'data-crack-library';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const getLibraryUrl = () => {
     try { return GM_getValue('libraryUrl', DEFAULT_LIBRARY_URL) || DEFAULT_LIBRARY_URL; }
@@ -108,7 +109,6 @@
         const next = data.nextCursor ? String(data.nextCursor) : '';
         if (!data.hasNext || !next || !list.length || e.cursors.has(next)) {
           e.done = true;
-          // 최신순(ends[0])이 끝까지 다 읽었거나, 양쪽 모두 끝났을 때만 완료 처리 (오래된 순 커서만 멈춘 경우 최신순 커서가 끝까지 마저 읽음)
           if (!e.asc || ends[0].done) met = true;
           continue;
         }
@@ -142,7 +142,212 @@
     return list;
   }
 
-  function buildBookPayload(route, chat, messages, memories) {
+  // ---------- 크랙 페인터(IndexedDB 'crack-painter') 로컬 AI 삽화 자동 병합 ----------
+  // 크랙 페인터의 Site.fingerprint(djb2, base36)와 100% 동일한 해시
+  function kpFingerprint(s) {
+    const str = String(s || '');
+    let h = 5381;
+    for (let i = 0; i < str.length; i += 1) h = (Math.imul(h, 33) + str.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+
+  function kpPlainText(md) {
+    return String(md || '')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/\[CB-NOTE\][\s\S]*?\[\/CB-NOTE\]/gi, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[*_~`#>]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function insertIllustrationAtParagraph(rawContent, paraIdx, mdImgTag) {
+    const text = String(rawContent ?? '').replace(/\r\n?/g, '\n');
+    const parts = text.split(/\n{2,}/);
+    const visIndices = [];
+    for (let i = 0; i < parts.length; i++) {
+      const tr = parts[i].trim();
+      if (!tr) continue;
+      if (/^<!--[\s\S]*-->$/.test(tr) || /^\[CB-NOTE\][\s\S]*\[\/CB-NOTE\]$/i.test(tr) || /^```[\s\S]*```$/.test(tr)) continue;
+      visIndices.push(i);
+    }
+    if (!visIndices.length) return text ? `${text}\n\n${mdImgTag}` : mdImgTag;
+    const targetVis = Math.max(0, Math.min(Number(paraIdx) || 0, visIndices.length - 1));
+    const insertAfterPart = visIndices[targetVis];
+    parts.splice(insertAfterPart + 1, 0, mdImgTag);
+    return parts.join('\n\n');
+  }
+
+  async function openCrackPainterDbReadOnly() {
+    if (typeof indexedDB === 'undefined') return null;
+    if (typeof indexedDB.databases === 'function') {
+      try {
+        const dbs = await indexedDB.databases();
+        if (!dbs.some(d => d && d.name === 'crack-painter')) return null;
+      } catch {}
+    }
+    return await new Promise(resolve => {
+      let abortedEmpty = false;
+      let req;
+      try { req = indexedDB.open('crack-painter'); } catch { resolve(null); return; }
+      req.onupgradeneeded = ev => {
+        if (ev.oldVersion === 0) {
+          abortedEmpty = true;
+          try { ev.target.transaction.abort(); } catch {}
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (abortedEmpty || !db.objectStoreNames.contains('records') || !db.objectStoreNames.contains('images')) {
+          try { db.close(); } catch {}
+          resolve(null);
+          return;
+        }
+        resolve(db);
+      };
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    });
+  }
+
+  function idbReq(request) {
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async function blobToCompactDataUrl(blob, maxDim = 1440, quality = 0.88) {
+    if (!(blob instanceof Blob)) return '';
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+      const w = Math.max(1, Math.round(bmp.width * scale));
+      const h = Math.max(1, Math.round(bmp.height * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+      bmp.close?.();
+      return cv.toDataURL('image/webp', quality);
+    } catch {
+      return await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result || ''));
+        fr.onerror = () => rej(fr.error);
+        fr.readAsDataURL(blob);
+      });
+    }
+  }
+
+  async function collectCrackPainterMap(chatId, allMessages, chain, onProgress) {
+    const db = await openCrackPainterDbReadOnly();
+    if (!db) return { contentOverrides: new Map(), offlineImages: {}, count: 0 };
+
+    try {
+      const recTx = db.transaction('records', 'readonly');
+      const recStore = recTx.objectStore('records');
+      let roomRecs = [];
+      if (recStore.indexNames.contains('room')) {
+        roomRecs = (await idbReq(recStore.index('room').getAll(chatId))) || [];
+      } else {
+        const all = (await idbReq(recStore.getAll())) || [];
+        roomRecs = all.filter(r => r && r.roomId === chatId);
+      }
+      if (!roomRecs.length) return { contentOverrides: new Map(), offlineImages: {}, count: 0 };
+
+      const recByKey = new Map();
+      for (const r of roomRecs) {
+        if (r && r.messageKey && Array.isArray(r.history) && r.history.length) {
+          recByKey.set(r.messageKey, r);
+        }
+      }
+      if (!recByKey.size) return { contentOverrides: new Map(), offlineImages: {}, count: 0 };
+
+      // 같은 turnId(답변 재생성 n/m 묶음)에 속한 모든 메시지 _id 수집 -> data-message-group-id 완벽 매칭
+      const turnIdToIds = new Map();
+      for (const m of allMessages) {
+        if (!m || !m.turnId) continue;
+        let set = turnIdToIds.get(m.turnId);
+        if (!set) { set = new Set(); turnIdToIds.set(m.turnId, set); }
+        if (m._id) set.add(String(m._id));
+        if (m.id) set.add(String(m.id));
+        if (m.messageGroupId) set.add(String(m.messageGroupId));
+      }
+
+      // 현재 화면 DOM에 렌더링된 .kp-figure[data-key] 직접 매핑 보조
+      const domIdToKey = new Map();
+      for (const g of document.querySelectorAll('[data-message-group-id]')) {
+        const gid = g.getAttribute('data-message-group-id');
+        const fig = g.querySelector('.kp-figure[data-key]');
+        if (gid && fig?.dataset?.key) domIdToKey.set(gid, fig.dataset.key);
+      }
+
+      const matched = [];
+      for (const m of chain) {
+        if (!m || m.role === 'user') continue;
+        const candIds = new Set();
+        if (m._id) candIds.add(String(m._id));
+        if (m.id) candIds.add(String(m.id));
+        if (m.messageGroupId) candIds.add(String(m.messageGroupId));
+        if (m.turnId) {
+          candIds.add(String(m.turnId));
+          const sibs = turnIdToIds.get(m.turnId);
+          if (sibs) for (const sid of sibs) candIds.add(sid);
+        }
+
+        let hit = null;
+        for (const cid of candIds) {
+          const domKey = domIdToKey.get(cid);
+          if (domKey && recByKey.has(domKey)) { hit = recByKey.get(domKey); break; }
+          const hashed = `msg_${kpFingerprint(cid)}`;
+          if (recByKey.has(hashed)) { hit = recByKey.get(hashed); break; }
+        }
+        if (!hit) {
+          const plain = kpPlainText(m.content).slice(0, 4000);
+          if (plain) {
+            const tKey = `text_${kpFingerprint(plain)}`;
+            if (recByKey.has(tKey)) hit = recByKey.get(tKey);
+          }
+        }
+        if (hit) matched.push({ msg: m, rec: hit });
+      }
+
+      const contentOverrides = new Map();
+      const offlineImages = {};
+      let count = 0;
+
+      for (let i = 0; i < matched.length; i++) {
+        const { msg, rec } = matched[i];
+        const idx = Math.max(0, Math.min(rec.history.length - 1, Number(rec.index) || 0));
+        const shot = rec.history[idx];
+        if (!shot?.imageId) continue;
+        try {
+          const blob = await idbReq(db.transaction('images', 'readonly').objectStore('images').get(shot.imageId));
+          if (!blob) continue;
+          const dataUrl = await blobToCompactDataUrl(blob);
+          if (!dataUrl) continue;
+          const syntheticUrl = `https://crack-painter.local/img/${encodeURIComponent(shot.imageId)}.webp`;
+          const safeAlt = String(rec.title || '').replace(/[\[\]\r\n]/g, ' ').trim();
+          offlineImages[syntheticUrl] = dataUrl;
+          contentOverrides.set(
+            msg._id,
+            insertIllustrationAtParagraph(msg.content, rec.paragraph, `![${safeAlt}](${syntheticUrl})`)
+          );
+          count++;
+          onProgress?.(count, matched.length);
+        } catch {}
+      }
+
+      return { contentOverrides, offlineImages, count };
+    } finally {
+      try { db.close(); } catch {}
+    }
+  }
+
+  function extractActiveChain(messages) {
     const byTurn = new Map();
     for (const m of messages) if (m.turnId && !byTurn.has(m.turnId)) byTurn.set(m.turnId, m);
     const chain = [], seen = new Set();
@@ -153,6 +358,12 @@
       cur = cur.parentTurnId ? byTurn.get(cur.parentTurnId) : null;
     }
     chain.reverse();
+    return chain;
+  }
+
+  function buildBookPayload(route, chat, chain, memories, painterData = null) {
+    const contentOverrides = painterData?.contentOverrides || new Map();
+    const offlineImages = painterData?.offlineImages || {};
 
     const extractImgs = m => {
       const out = [];
@@ -171,8 +382,9 @@
     for (const m of chain) {
       const role = m.role === 'user' ? 'user' : 'assistant';
       const isPrologue = role !== 'user' && (m.isPrologue === true || !m.parentTurnId);
+      const rawContent = contentOverrides.has(m._id) ? contentOverrides.get(m._id) : String(m.content ?? '');
       const norm = {
-        content: String(m.content ?? ''),
+        content: rawContent,
         images: extractImgs(m),
         createdAt: idTime(m._id),
         model: m.crackerModel || '',
@@ -199,6 +411,7 @@
     return {
       title,
       coverImage,
+      offlineImages,
       meta: {
         title,
         chatTitle: chat?.title || '',
@@ -206,8 +419,9 @@
         storyId: route.storyId,
         chatId: route.chatId,
         userNote,
+        painterImages: painterData?.count || 0,
         savedAt: new Date().toISOString(),
-        app: 'Crack Library Bridge 1.1.0',
+        app: 'Crack Library Bridge 1.2.0',
       },
       memories,
       turns,
@@ -259,8 +473,8 @@
           </div>
           <div class="bd">
             <div class="box">
-              <div style="font-weight:600;margin-bottom:4px">1턴부터 끝까지 전체 대화를 웹소설 책으로 담을까요?</div>
-              <div class="sub" id="statusTxt">2,000턴이 넘는 장편 방도 1턴부터 빠짐없이 읽어 와요. 이미 서재에 있는 방이면 꾸며 둔 표지와 형광펜은 그대로 두고 새 대화만 합쳐 드려요.</div>
+              <div style="font-weight:600;margin-bottom:4px">1턴부터 끝까지 전체 대화 + 삽화를 웹소설 책으로 담을까요?</div>
+              <div class="sub" id="statusTxt">2,000턴+ 장편 대화는 물론 크랙 페인터(AI 삽화) 이미지까지 원래 문단 위치 그대로 함께 담아 와요. 이미 서재에 있는 방이면 표지·형광펜은 유지한 채 새 턴과 삽화만 합쳐 드려요.</div>
             </div>
             <div class="row">
               <button class="btn" id="btnJson">전체 파일(.json) 받기</button>
@@ -294,9 +508,14 @@
         }, ctrl.signal),
         fetchSummaries(route.chatId, ctrl.signal),
       ]);
-      const payload = buildBookPayload(route, chat, messages, memories);
+      const chain = extractActiveChain(messages);
+      const painterData = await collectCrackPainterMap(route.chatId, messages, chain, (cur, tot) => {
+        statusEl.textContent = `크랙 페인터 AI 삽화 구워 담는 중… (${cur} / ${tot}장)`;
+      }).catch(() => ({ contentOverrides: new Map(), offlineImages: {}, count: 0 }));
+
+      const payload = buildBookPayload(route, chat, chain, memories, painterData);
       const realTurns = payload.turns.filter(t => !t.prologue).length;
-      statusEl.textContent = `총 ${realTurns.toLocaleString('ko-KR')}턴 완료!`;
+      statusEl.textContent = `총 ${realTurns.toLocaleString('ko-KR')}턴${painterData.count ? ` · AI 삽화 ${painterData.count}장` : ''} 완료!`;
       return payload;
     }
 
@@ -359,8 +578,29 @@
   }
 
   // ---------- 크랙 오른쪽 패널에 「크랙 라이브러리로 보내기」 줄 넣기 ----------
-  // 크랙 기본 패널 아이콘(Material Symbols Outlined, weight 400, 24px)과 100% 동일한 menu_book 아이콘
-  const BOOK_ICON = `<svg xmlns="http://www.w3.org/2000/svg" fill="var(--icon_secondary)" viewBox="0 -960 960 960" width="24" height="24" aria-hidden="true"><path d="M560-564v-68q33-14 67.5-21t72.5-7q26 0 51 4t49 10v64q-24-9-48.5-13.5T700-600q-38 0-73 9.5T560-564Zm0 220v-68q33-14 67.5-21t72.5-7q26 0 51 4t49 10v64q-24-9-48.5-13.5T700-380q-38 0-73 9t-67 27Zm0-110v-68q33-14 67.5-21t72.5-7q26 0 51 4t49 10v64q-24-9-48.5-13.5T700-490q-38 0-73 9.5T560-454ZM260-320q47 0 91.5 10.5T440-278v-394q-41-24-87-36t-93-12q-36 0-71.5 7T120-692v396q35-12 69.5-18t70.5-6Zm260 42q44-21 88.5-31.5T700-320q36 0 70.5 6t69.5 18v-396q-33-14-68.5-21t-71.5-7q-47 0-93 12t-87 36v394Zm-40 118q-48-38-104-59t-116-21q-42 0-82.5 11T100-198q-21 11-40.5-1T40-234v-482q0-11 5.5-21T62-752q46-24 96-36t102-12q58 0 113.5 15T480-740q51-30 106.5-45T700-800q52 0 102 12t96 36q11 5 16.5 15t5.5 21v482q0 23-19.5 35t-40.5 1q-37-20-77.5-31T700-240q-60 0-116 21t-104 59ZM280-494Z"/></svg>`;
+  // 문서 줄무늬 없는 깔끔한 대칭 펼친 책(Material Symbols Outlined import_contacts, weight 400) + 크랙 기본 SVG 속성 그대로 복제
+  const OPEN_BOOK_PATH = 'M260-320q47 0 91.5 10.5T440-278v-394q-41-24-87-36t-93-12q-36 0-71.5 7T120-692v396q35-12 69.5-18t70.5-6Zm260 42q44-21 88.5-31.5T700-320q36 0 70.5 6t69.5 18v-396q-33-14-68.5-21t-71.5-7q-47 0-93 12t-87 36v394Zm-40 118q-48-38-104-59t-116-21q-42 0-82.5 11T100-198q-21 11-40.5-1T40-234v-482q0-11 5.5-21T62-752q46-24 96-36t102-12q58 0 113.5 15T480-740q51-30 106.5-45T700-800q52 0 102 12t96 36q11 5 16.5 15t5.5 21v482q0 23-19.5 35t-40.5 1q-37-20-77.5-31T700-240q-60 0-116 21t-104 59ZM280-494Z';
+
+  function buildMatchedBookSvg(sampleSvg) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    if (sampleSvg) {
+      for (const attr of ['width', 'height', 'color', 'class']) {
+        if (sampleSvg.hasAttribute(attr)) svg.setAttribute(attr, sampleSvg.getAttribute(attr));
+      }
+      const sampleFill = sampleSvg.getAttribute('fill');
+      svg.setAttribute('fill', sampleFill && sampleFill !== 'none' ? sampleFill : 'var(--icon_secondary, currentColor)');
+    } else {
+      svg.setAttribute('width', '24');
+      svg.setAttribute('height', '24');
+      svg.setAttribute('fill', 'var(--icon_secondary, currentColor)');
+    }
+    svg.setAttribute('viewBox', '0 -960 960 960');
+    svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', OPEN_BOOK_PATH);
+    svg.appendChild(p);
+    return svg;
+  }
 
   function placeRow() {
     if (!routeChat()) return;
@@ -390,7 +630,11 @@
       const inner = document.createElement('span');
       inner.className = sample.firstElementChild?.className || 'flex space-x-2 items-center';
       const labelCls = sample.querySelector('span span')?.className || 'whitespace-nowrap overflow-hidden text-ellipsis typo-text-sm_leading-none_medium';
-      inner.innerHTML = `${BOOK_ICON}<span class="${esc(labelCls)}">크랙 라이브러리로 보내기</span>`;
+      inner.appendChild(buildMatchedBookSvg(sample.querySelector('svg')));
+      const txt = document.createElement('span');
+      txt.className = labelCls;
+      txt.textContent = '크랙 라이브러리로 보내기';
+      inner.appendChild(txt);
       row.appendChild(inner);
 
       row.addEventListener('click', e => { e.stopPropagation(); openBridgeModal(); });
