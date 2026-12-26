@@ -166,6 +166,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 1px; border-radius: 6px; }
 
 /* macOS HIG 버튼 (24px 기본) */
+button, a, select, summary, [role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
 .btn {
   text-decoration: none;
   display: inline-flex;
@@ -180,7 +184,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-radius: 6px;
   padding: 3px 11px;
   min-height: 24px;
-  cursor: default;
+  cursor: pointer;
   box-shadow: 0 .5px 1px rgba(0, 0, 0, .08);
   white-space: nowrap;
   user-select: none;

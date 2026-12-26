@@ -65,7 +65,7 @@
       align: 'left',
       stickers: [
         { id: 'qs_1', stickerId: 'tape_pink', x: 50, y: 5, size: 110, rot: -2 },
-        { id: 'qs_2', stickerId: 'wax_rose', x: 88, y: 84, size: 56, rot: 8 },
+        { id: 'qs_2', stickerId: 'wax_rose', x: 89, y: 14, size: 54, rot: 8 },
       ],
     },
   };
@@ -223,27 +223,36 @@
     const rawImg = cov.imageUrl || '';
     const resolvedImg = (rawImg && book.offlineImages?.[rawImg]) ? book.offlineImages[rawImg] : rawImg;
     const hasImg = Boolean(resolvedImg);
+    const hasObi = Boolean(cov.obiText && cov.obiText.trim());
     const fontVar = cov.font === 'sans' ? 'var(--font)' : 'var(--font-serif)';
     const layout = cov.layout || 'classic';
 
     const style = [
       `--cov-ink:${hasImg ? '#ffffff' : pal.ink}`,
       `--cov-font:${fontVar}`,
-      cov.obiText ? 'padding-bottom:52px' : '',
       hasImg ? `background-image:url('${esc(resolvedImg)}')` : `background:${pal.bg}`,
     ].filter(Boolean).join(';');
 
+    const cls = [
+      'book-cover-art',
+      hasImg ? 'has-img' : '',
+      hasObi ? 'has-obi' : '',
+      layout === 'illust' ? 'is-illust' : '',
+    ].filter(Boolean).join(' ');
+
     const innerBox = layout === 'frame'
       ? `<div class="cov-center"><div class="cov-frame-box"><h4 class="cov-title">${esc(book.title)}</h4>${book.subtitle ? `<div class="cov-sub">${esc(book.subtitle)}</div>` : ''}</div></div>`
-      : `<div class="cov-center" style="${layout === 'illust' && hasImg ? 'margin-top:auto;margin-bottom:4px' : ''}"><h4 class="cov-title">${esc(book.title)}</h4>${book.subtitle ? `<div class="cov-sub">${esc(book.subtitle)}</div>` : ''}</div>`;
+      : `<div class="cov-center"><h4 class="cov-title">${esc(book.title)}</h4>${book.subtitle ? `<div class="cov-sub">${esc(book.subtitle)}</div>` : ''}</div>`;
 
     return `
-      <div class="book-cover-art ${hasImg ? 'has-img' : ''}" style="${style}">
+      <div class="${cls}" style="${style}">
         <div class="cov-badge">${esc(cov.badge || 'CRACK LIBRARY')}</div>
         ${innerBox}
-        <div class="cov-author">${esc(book.author || '')}</div>
+        <div class="cov-bottom">
+          ${book.author ? `<div class="cov-author">${esc(book.author)}</div>` : ''}
+          ${hasObi ? `<div class="cov-obi"><span class="cov-obi-txt">${esc(cov.obiText)}</span></div>` : ''}
+        </div>
       </div>
-      ${cov.obiText ? `<div class="cov-obi">${esc(cov.obiText)}</div>` : ''}
     `;
   }
 
@@ -355,7 +364,8 @@
 
     if (state.prefs.libView === 'list') {
       view.innerHTML = reconnectBanner + `
-        <table class="books-table">
+        <div style="overflow-x:auto;border-radius:10px;box-shadow:var(--shadow-card)">
+        <table class="books-table" style="box-shadow:none;min-width:580px">
           <thead>
             <tr><th>제목</th><th>작가 / 구분</th><th>분량</th><th>진도</th><th>최근 읽은 날</th><th style="text-align:right">작업</th></tr>
           </thead>
@@ -388,6 +398,7 @@
             }).join('')}
           </tbody>
         </table>
+        </div>
       `;
     } else {
       view.innerHTML = reconnectBanner + `
@@ -403,12 +414,14 @@
                   <div class="book-hover-bar">
                     <button type="button" class="act-read">읽기</button>
                     <button type="button" class="act-cover">표지</button>
-                    <button type="button" class="act-html">소장본</button>
-                    <button type="button" class="act-more" title="더보기">⋯</button>
+                    <button type="button" class="act-more" title="소장본 · 관리">⋯</button>
                   </div>
                 </div>
                 <div class="book-meta">
-                  <h3 class="book-title act-read" title="${esc(b.title)}">${esc(b.title)}</h3>
+                  <div class="book-title-row">
+                    <h3 class="book-title act-read" title="${esc(b.title)}">${esc(b.title)}</h3>
+                    <button type="button" class="book-more-mini act-more" title="표지 · 소장본 · 도서 관리" aria-label="도서 메뉴">⋯</button>
+                  </div>
                   <div class="book-info">
                     <span>${b.stats?.turnCount || 0}턴 · ${((b.stats?.charCount || 0) / 1000).toFixed(1)}천 자${hlCnt ? ` · ✎${hlCnt}` : ''}</span>
                     <span class="num">${pct ? `${pct}%` : ''}</span>
@@ -1302,9 +1315,9 @@
             ${th.macLights ? `<div class="lights" style="margin-bottom:14px"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>` : ''}
             <div class="sticker-layer" id="qsStickerLayer">${renderPlacedStickersHtml(d.stickers)}</div>
             <div style="position:relative;z-index:2;font-family:${th.font === 'serif' ? 'var(--font-serif)' : 'var(--font)'};font-size:16.5px;line-height:1.82;white-space:pre-wrap;word-break:keep-all;margin-bottom:26px">${esc(d.quote)}</div>
-            <div style="position:relative;z-index:2;border-top:1px solid ${th.border};padding-top:11px;display:flex;justify-content:space-between;gap:10px;font-size:12px;color:${th.sub}">
+            <div style="position:relative;z-index:2;border-top:1px solid ${th.border};padding-top:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;font-size:12px;color:${th.sub};word-break:keep-all">
               <span>${esc([d.speaker || '', d.bookTitle ? `『${d.bookTitle}』` : ''].filter(Boolean).join(' · ') || '크랙 라이브러리')}</span>
-              <span>${esc(d.dateLabel)}</span>
+              <span style="flex:none">${esc(d.dateLabel)}</span>
             </div>
           </div>
         </div>
@@ -1592,7 +1605,7 @@
             </div>
             <div class="sheet-bd cov-sheet-grid">
               <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
-                <div class="book-cover-wrap" style="width:196px">${renderBookCoverArt(previewBook)}</div>
+                <div class="book-cover-wrap" id="covLivePreview" style="width:196px">${renderBookCoverArt(previewBook)}</div>
                 <span class="small sub">실제 서재 표지 미리보기</span>
               </div>
 
@@ -1674,14 +1687,17 @@
         </div>
       `;
 
+      const refreshLiveCover = () => {
+        const box = $('covLivePreview');
+        if (box) box.innerHTML = renderBookCoverArt({ ...book, title: draftTitle, subtitle: draftSub, author: draftAuthor, cover: draft });
+      };
       $('covBackdrop').onclick = $('covCancel').onclick = $('covCloseDot').onclick = () => { host.innerHTML = ''; };
-      $('cvTitle').oninput = e => { draftTitle = e.target.value; };
-      $('cvSub').oninput = e => { draftSub = e.target.value; };
-      $('cvAuthor').oninput = e => { draftAuthor = e.target.value; };
+      $('cvTitle').oninput = e => { draftTitle = e.target.value; refreshLiveCover(); };
+      $('cvSub').oninput = e => { draftSub = e.target.value; refreshLiveCover(); };
+      $('cvAuthor').oninput = e => { draftAuthor = e.target.value; refreshLiveCover(); };
       $('cvTags').oninput = e => { draftTags = e.target.value; };
-      $('cvBadge').oninput = e => { draft.badge = e.target.value; };
-      $('cvObi').oninput = e => { draft.obiText = e.target.value; };
-      ['cvTitle', 'cvSub', 'cvAuthor', 'cvBadge', 'cvObi'].forEach(id => $(id).onchange = paint);
+      $('cvBadge').oninput = e => { draft.badge = e.target.value; refreshLiveCover(); };
+      $('cvObi').oninput = e => { draft.obiText = e.target.value; refreshLiveCover(); };
 
       $('cvLayoutSeg').onclick = e => { const ly = e.target.dataset?.ly; if (ly) { draft.layout = ly; paint(); } };
       $('cvPalList').onclick = e => { const pl = e.target.dataset?.pal; if (pl) { draft.palette = pl; draft.imageUrl = ''; paint(); } };
@@ -1786,6 +1802,20 @@
             <div class="group">
               <div class="group-row">
                 <div class="grow">
+                  <div style="font-weight:550">표지 · 도서 정보 꾸미기</div>
+                  <div class="small sub">표지 레이아웃·색상·띠지 문구·삽화 표지를 바꿔요</div>
+                </div>
+                <button class="btn" id="dtOpenCover">표지 꾸미기</button>
+              </div>
+              <div class="group-row">
+                <div class="grow">
+                  <div style="font-weight:550">단독 소장본 (.html) 파일로 내보내기</div>
+                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요</div>
+                </div>
+                <button class="btn primary" id="dtOpenHtml">소장본 .html</button>
+              </div>
+              <div class="group-row">
+                <div class="grow">
                   <div style="font-weight:550">삽화 오프라인 영구 보관 (${cachedCnt} / ${book.stats?.imageCount || 0}장 완료)</div>
                   <div class="small sub">크랙 이미지 링크가 나중에 사라져도 내 서재/폴더에서 깨지지 않게 그림을 미리 받아 둬요</div>
                 </div>
@@ -1812,6 +1842,8 @@
       </div>
     `;
     $('dtBackdrop').onclick = $('dtClose').onclick = () => { host.innerHTML = ''; };
+    $('dtOpenCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
+    $('dtOpenHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('dtArchiveImgs').onclick = async () => {
       const btn = $('dtArchiveImgs');
       btn.disabled = true;
@@ -1918,8 +1950,14 @@
         </div>
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">3. 전체 서재 백업 · 복원 (아이패드 · 모바일 · 기기 이동)</div>
+          <div style="font-weight:650;margin:0 2px 8px">3. PC ↔ 폰 · 아이패드에서 이어서 보기 (전체 백업 · 복원)</div>
           <div class="group">
+            <div class="group-row">
+              <div class="grow">
+                <div style="font-weight:550">컴퓨터에서 받은 로그/책을 폰에서 보는 법</div>
+                <div class="small sub">① 책 한 권만 보낼 때: 책의 <b>[소장본 .html]</b>(또는 원본 로그 파일)을 카톡 나에게 보내기·에어드롭·클라우드로 폰에 보낸 뒤, 폰에서 이 사이트를 열고 <b>[파일 추가]</b>로 골라 주세요(소장본 .html은 파일만 바로 열어도 읽혀요!).<br>② 서재 통째로 옮길 때: 아래 <b>[전체 백업 ZIP 받기]</b> 파일을 폰으로 보내서 <b>[백업 불러오기]</b>로 넣으면 표지·형광펜·다이어리까지 그대로 옮겨져요.</div>
+              </div>
+            </div>
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip)</div>
@@ -2052,11 +2090,8 @@
   }
 
   function setSideCollapsed(collapsed) {
-    $('app').classList.toggle('side-collapsed', collapsed);
+    $('app').classList.toggle('side-collapsed', Boolean(collapsed));
     $('btnExpandSide').hidden = !collapsed;
-    if ($('sideBackdrop')) {
-      $('sideBackdrop').hidden = collapsed || !isMobileViewport();
-    }
   }
 
   // ---------- 이벤트 바인딩 & 크랙 유저스크립트 postMessage 브릿지 ----------
@@ -2155,9 +2190,6 @@
     });
 
     window.addEventListener('resize', () => {
-      if ($('sideBackdrop')) {
-        $('sideBackdrop').hidden = $('app').classList.contains('side-collapsed') || !isMobileViewport();
-      }
       if (state.readingBookId && (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1')) {
         const book = state.books.find(b => b.id === state.readingBookId);
         if (book) updatePagedMetrics(P.splitBookChapters(book, state.prefs.turnsPerChapter));
@@ -2212,7 +2244,15 @@
     renderMain();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      let refreshing = false;
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !refreshing) {
+          refreshing = true;
+          location.reload();
+        }
+      });
+      navigator.serviceWorker.register('./sw.js?v=20261226-4').then(reg => reg.update()).catch(() => {});
     }
   }
 

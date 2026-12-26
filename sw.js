@@ -1,27 +1,35 @@
-/* 크랙 라이브러리 — 오프라인 실행 지원 Service Worker */
-const CACHE_NAME = 'crack-library-shell-v2';
+/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 오프라인 지원 Service Worker (v4) */
+const CACHE_NAME = 'crack-library-shell-v4';
 const ASSETS = [
   './',
   './index.html',
-  './mac.css',
-  './app.css',
-  './app.js',
-  './manifest.webmanifest',
+  './mac.css?v=20261226-4',
+  './app.css?v=20261226-4',
+  './app.js?v=20261226-4',
+  './manifest.webmanifest?v=20261226-4',
   './icons/icon.svg',
   './assets/sample_bookstore.jpg',
-  './lib/parser.js',
-  './lib/storage.js',
-  './lib/stickers.js',
-  './lib/standalone.js',
+  './lib/parser.js?v=20261226-4',
+  './lib/storage.js?v=20261226-4',
+  './lib/stickers.js?v=20261226-4',
+  './lib/standalone.js?v=20261226-4',
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(CACHE_NAME).then(async cache => {
+      await Promise.all(ASSETS.map(url =>
+        fetch(url, { cache: 'no-cache' }).then(r => r.ok ? cache.put(url, r) : null).catch(() => null)
+      ));
+    }).then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', e => {
   e.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))).then(() => self.clients.claim())
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
@@ -30,7 +38,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then(res => {
         if (res && res.ok) {
           const copy = res.clone();
@@ -38,6 +46,6 @@ self.addEventListener('fetch', e => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request))
+      .catch(() => caches.match(e.request, { ignoreSearch: false }).then(m => m || caches.match(e.request, { ignoreSearch: true })))
   );
 });
