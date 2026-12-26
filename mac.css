@@ -385,24 +385,65 @@ textarea.inp { line-height: 1.55; resize: vertical; }
 .tag.pink { background: rgba(232, 123, 164, .16); color: #c74b7c; }
 .tag.green { background: rgba(52, 199, 89, .15); color: var(--up); }
 
-/* 오른쪽 위 맥 알림 배너 */
+/* 오른쪽 위 맥 알림 배너 (클릭/터치 시 즉시 닫힘, 모바일에서는 하단 탭 바 위로 배치) */
 .toast {
   position: fixed;
   top: 14px;
   right: 16px;
-  z-index: 2000;
+  z-index: 2200;
   display: flex;
   align-items: center;
   gap: 9px;
   background: var(--panel);
   color: var(--label);
-  padding: 10px 14px;
+  padding: 10px 12px 10px 14px;
   border-radius: 11px;
   box-shadow: 0 12px 34px rgba(0, 0, 0, .22), 0 0 0 .5px var(--sep-strong);
   font-size: 12.5px;
-  max-width: 360px;
+  max-width: 370px;
+  cursor: pointer;
+  user-select: none;
   backdrop-filter: saturate(180%) blur(20px);
-  animation: toastIn .2s cubic-bezier(.2, .9, .3, 1);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  animation: toastIn .18s cubic-bezier(.2, .9, .3, 1);
+}
+.toast-msg {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.42;
+  word-break: keep-all;
+}
+.toast-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--label-2);
+  padding: 3px 6px;
+  margin: -2px -4px -2px 2px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.toast-close:hover {
+  background: var(--hover);
+  color: var(--label);
+}
+@media (max-width: 860px) {
+  .toast {
+    top: auto;
+    right: 14px;
+    left: 14px;
+    bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+    max-width: 420px;
+    margin: 0 auto;
+    border-radius: 14px;
+    padding: 11px 13px 11px 15px;
+  }
+  .app.is-reading ~ .toast {
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
 }
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(-8px) scale(.98); }

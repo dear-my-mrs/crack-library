@@ -6,12 +6,13 @@
   const S = window.CrackStorage;
   const K = window.CrackStickers;
   const X = window.CrackStandalone;
-  const Q = window.CrackQrSync;
   const $ = id => document.getElementById(id);
   const esc = P.escHtml;
+  const CAN_PICK_DIR = typeof window.showDirectoryPicker === 'function';
 
   let deferredInstallPrompt = null;
-  let activeQrSession = null;
+  let pagedResizeObserver = null;
+  let currentPageStep = 0;
 
   function isRunningStandalone() {
     return Boolean(
@@ -21,14 +22,20 @@
     );
   }
 
-  function closeActiveQrSession() {
-    if (activeQrSession) {
-      try { activeQrSession.close(); } catch (_) {}
-      activeQrSession = null;
-    }
+  function canShareFiles() {
+    return typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+  }
+
+  async function shareFileBlob(blob, filename, title = '크랙 라이브러리') {
+    if (!canShareFiles()) return false;
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+    if (!navigator.canShare({ files: [file] })) return false;
+    await navigator.share({ files: [file], title });
+    return true;
   }
 
   const DEFAULT_PREFS = {
+    prefsSchema: 2,
     appTheme: 'auto', // auto | light | dark
     libView: 'grid',  // grid | list
     libSort: 'recent', // recent | added | title | length
@@ -39,7 +46,8 @@
     lineHeight: 1.92,
     indent: false,
     dialogueHl: true,
-    userMode: 'blend', // blend | subtle | hide
+    userMode: 'card', // card | subtle | blend | hide
+    showTurnNo: true,
     showHud: true,
     showImages: true,
     imageSize: 'medium', // small | medium | full
@@ -99,12 +107,21 @@
   }
 
   let toastTimer = 0;
-  function showToast(msg, ms = 3200) {
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
     const el = $('toast');
-    el.innerHTML = `<span class="dot ok"></span><span>${esc(msg)}</span>`;
+    if (el) el.hidden = true;
+  }
+  function showToast(msg, ms = 2400) {
+    const el = $('toast');
+    if (!el) return;
+    const safeMs = Math.min(3400, Math.max(1500, Number(ms) || 2400));
+    el.innerHTML = `<span class="dot ok"></span><span class="toast-msg">${esc(msg)}</span><button type="button" class="toast-close" title="닫기" aria-label="알림 닫기">✕</button>`;
+    el.onclick = hideToast;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+    toastTimer = setTimeout(hideToast, safeMs);
   }
 
   function applyAppTheme() {
@@ -126,7 +143,7 @@
     updateSidebarCounts();
   }
 
-  // 기존 책과 같은 chatId(또는 제목+프롤로그 일치)면 꾸미기·형광펜·표지를 보존한 채 새 턴만 병합 업데이트!
+  // 기존 책과 같은 chatId(또는 분할/추가 저장본)면 꾸미기·형광펜·표지를 보존한 채 모든 턴을 번호순으로 무손실 병합!
   async function upsertImportedBook(incoming) {
     let match = null;
     if (incoming.chatId) {
@@ -135,21 +152,15 @@
     if (!match) {
       match = state.books.find(b => b.id === incoming.id);
     }
+    if (!match && incoming.title) {
+      // 분할 파일이나 앞/뒷부분 추가 파일을 넣은 경우(시작 턴 번호가 이어지는 같은 제목 도서) 자동 합본
+      match = state.books.find(b =>
+        b.title === incoming.title &&
+        ((incoming.stats?.firstTurnNo || 1) > 1 || (b.stats?.firstTurnNo || 1) > 1)
+      );
+    }
     if (match) {
-      const merged = {
-        ...incoming,
-        id: match.id,
-        title: match.title || incoming.title,
-        subtitle: match.subtitle || incoming.subtitle,
-        author: match.author || incoming.author,
-        tags: match.tags?.length ? match.tags : incoming.tags,
-        favorite: match.favorite,
-        cover: match.cover || incoming.cover,
-        highlights: { ...(incoming.highlights || {}), ...(match.highlights || {}) },
-        stickers: match.stickers?.length ? match.stickers : (incoming.stickers || []),
-        offlineImages: { ...(incoming.offlineImages || {}), ...(match.offlineImages || {}) },
-        progress: match.progress || incoming.progress,
-      };
+      const merged = P.mergeTwoBooksTurns(match, incoming);
       await S.saveBook(merged);
       await reloadDataFromIdb();
       return { book: merged, updated: true };
@@ -316,9 +327,7 @@
         <button data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
         <button data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
       </div>
-      <button class="btn ios-only" id="btnTbQrIos" title="아이폰 · 안드로이드 · PC QR 무선 전송">QR</button>
-      <button class="btn primary ios-only" id="btnTbImportIos">+ 추가</button>
-      <button class="btn mac-only" id="btnTbQr" title="아이폰 · 안드로이드 · 태블릿과 QR로 책 주고받기">QR 전송</button>
+      <button class="btn primary ios-only" id="btnTbImportIos">+ 파일 추가</button>
       <button class="btn primary mac-only" id="btnTbImport">파일 추가</button>
     `;
 
@@ -328,8 +337,6 @@
       const v = e.target.dataset?.v; if (!v) return;
       state.prefs.libView = v; savePrefs(); renderLibraryView();
     };
-    $('btnTbQr').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
-    $('btnTbQrIos').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbImport').onclick = () => $('fileInput').click();
     $('btnTbImportIos').onclick = () => $('fileInput').click();
 
@@ -403,12 +410,11 @@
             <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 3.5h8.5a3 3 0 0 1 3 3v10H6.5a2.5 2.5 0 0 0-2.5 2.5V3.5z"/><path d="M4 15.5h11.5"/></svg>
           </div>
           <h3>${q ? '검색 결과가 없어요' : '아직 서재에 꽂힌 책이 없어요'}</h3>
-          <p>${q ? '다른 검색어로 찾아보시겠어요?' : '크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB)을 화면에 끌어다 놓거나, 다른 기기(PC · 아이폰 · 안드로이드)의 서재에서 QR 코드로 3초 만에 받아 보세요!'}</p>
+          <p>${q ? '다른 검색어로 찾아보시겠어요?' : '다운로드한 크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB · 분할 ZIP)을 선택하거나 화면에 끌어다 놓으면 바로 웹소설 책으로 조판해 드려요! (외부 서버 전송 0바이트 · 100% 내 기기 보관)'}</p>
           ${q ? '' : `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="btn primary big" id="btnEmptyImport">채팅 파일 불러오기</button>
-              <button class="btn big" id="btnEmptyQr">QR · 코드로 기기에서 받기</button>
-              <button class="btn big mac-only" id="btnEmptyFolder">내 PC 폴더 연결</button>
+              <button class="btn big mac-only pc-fs-only" id="btnEmptyFolder">내 PC 폴더 연결</button>
             </div>
           `}
         </div>
@@ -445,7 +451,6 @@
                   <td style="text-align:right">
                     <button class="btn act-read">읽기</button>
                     <button class="btn act-cover">표지</button>
-                    <button class="btn act-qr">QR</button>
                     <button class="btn act-html">소장본</button>
                     <button class="btn danger act-del">삭제</button>
                   </td>
@@ -498,7 +503,6 @@
       if (!book) return;
       card.querySelectorAll('.act-read').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openBookReader(bid); }));
       card.querySelectorAll('.act-cover').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openCoverStudio(book); }));
-      card.querySelectorAll('.act-qr').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openQrSyncSheet({ mode: 'send', singleBook: book }); }));
       card.querySelectorAll('.act-html').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openStandaloneExportSheet(book); }));
       card.querySelectorAll('.act-fav').forEach(el => el.addEventListener('click', async e => {
         e.stopPropagation();
@@ -514,8 +518,7 @@
   function bindBannerAndEmpty() {
     if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
     if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
-    if ($('btnEmptyQr')) $('btnEmptyQr').onclick = () => openQrSyncSheet({ mode: 'receive' });
-    if ($('btnEmptyFolder')) $('btnEmptyFolder').onclick = handleConnectFolder;
+    if ($('btnEmptyFolder') && CAN_PICK_DIR) $('btnEmptyFolder').onclick = handleConnectFolder;
     if ($('iosLibSearchInp')) {
       $('iosLibSearchInp').oninput = e => {
         state.searchQuery = e.target.value;
@@ -590,14 +593,13 @@
         <svg viewBox="0 0 16 16"><path d="M3 3.5h10v6.5L9.5 13H3z"/><path d="M9.5 13V9.5H13"/></svg>
         <span class="mac-only">다꾸 스티커</span>
       </button>
-      <button class="tbtn ${state.aaOpen ? 'on' : ''}" id="btnRdAa" title="글꼴 · 종이 색 · 책장 넘기기 조판 설정">
+      <button class="tbtn ${state.aaOpen ? 'on' : ''}" id="btnRdAa" title="글꼴 · 종이 색 · 책장 넘기기 · 내 채팅 표시 조판 설정">
         <span style="font-family:var(--font-serif);font-weight:700;font-size:14px">Aa</span>
         <span class="mac-only">조판</span>
       </button>
       <button class="tbtn mac-only" id="btnRdCover" title="표지 꾸미기">표지</button>
-      <button class="tbtn mac-only" id="btnRdQr" title="아이폰 · 안드로이드 · 태블릿으로 이 책 QR 전송">QR 전송</button>
       <button class="btn soft mac-only" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
-      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · QR 전송 · 소장본" style="font-weight:700;font-size:16px">⋯</button>
+      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · 소장본 · 관리" style="font-weight:700;font-size:16px">⋯</button>
     `;
 
     $('btnRdDrawer').onclick = e => { e.stopPropagation(); state.aaOpen = false; state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; state.drawerOpen = !state.drawerOpen; renderReader(); };
@@ -606,7 +608,6 @@
     $('btnRdSticker').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleStickerTray('reader'); renderReader(); };
     $('btnRdAa').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleAaPopover(); renderReader(); };
     $('btnRdCover').onclick = () => openCoverStudio(book);
-    $('btnRdQr').onclick = () => openQrSyncSheet({ mode: 'send', singleBook: book });
     $('btnRdExportHtml').onclick = () => openStandaloneExportSheet(book);
     $('btnRdMoreIos').onclick = () => openIosReaderMenuSheet(book, chapters);
 
@@ -620,9 +621,44 @@
     return '"Gowun Batang", "RIDIBatang", "Noto Serif KR", Georgia, serif';
   }
 
+  function buildPartialFileNoticeHtml(book) {
+    if (book.dismissedPartialNotice) return '';
+    const truncStart = book.stats?.truncatedStartTurn || 0;
+    const isRel = book.stats?.isRelativeRecent;
+    if (truncStart <= 1 && !isRel) return '';
+
+    if (truncStart > 1) {
+      return `
+        <div class="nv-partial-banner" id="partialNoticeBox">
+          <div style="font-weight:650;margin-bottom:4px">⚠️ 불러온 파일이 ${truncStart.toLocaleString('ko-KR')}턴부터 시작해요 (앞부분 1 ~ ${(truncStart - 1).toLocaleString('ko-KR')}턴이 파일에 없음)</div>
+          <div class="small" style="opacity:.88;margin-bottom:8px">
+            크랙 채팅 다운로더(CCD)는 기본 최근 1,000턴(메시지 2,000개)까지만 저장해서 2,000턴 장편 방은 앞부분이 잘린 채 받아져요. 본문 상태줄의 실제 턴 번호(<code>#${truncStart}</code>)에 맞춰 번호를 복원해 두었어요!<br>
+            • 1턴부터 전체를 빠짐없이 가져오려면 <b>크랙 라이브러리 연동 스크립트</b> 또는 <b>크랙 채팅 편의 기능(로그 저장 → 전체)</b>을 써 주세요. (앞부분 파일을 추가로 넣으면 한 권으로 자동 합쳐져요)
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn small" id="btnRenumberFromOne">이 파일을 1턴부터 다시 번호 매기기</button>
+            <button type="button" class="btn small" id="btnDismissPartial">알림 닫기</button>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="nv-partial-banner" id="partialNoticeBox">
+        <div style="font-weight:650;margin-bottom:3px">⚠️ 대화 처음까지 다 받지 못한 부분 로그 파일이에요</div>
+        <div class="small" style="opacity:.88;margin-bottom:7px">원본 파일에 최근 구간만 담겨 있어 파일 안의 순서대로 턴 번호가 표시되었어요.</div>
+        <button type="button" class="btn small" id="btnDismissPartial">알림 닫기</button>
+      </div>
+    `;
+  }
+
   function buildChapterBodyHtml(book, chapter) {
     const q = state.readerSearch.trim().toLowerCase();
     const parts = [];
+
+    if (state.chapterIdx === 0 && !q) {
+      const notice = buildPartialFileNoticeHtml(book);
+      if (notice) parts.push(notice);
+    }
 
     for (const turn of chapter.turns) {
       if (q) {
@@ -630,16 +666,16 @@
         if (!hay.includes(q)) continue;
       }
 
-      const blocks = [];
-      if (turn.user && state.prefs.userMode !== 'hide') {
-        blocks.push(...P.parseMessageBlocks(turn.user.content, turn.user.images, 'user'));
-      }
+      const userBlocks = (turn.user && state.prefs.userMode !== 'hide')
+        ? P.parseMessageBlocks(turn.user.content, turn.user.images, 'user')
+        : [];
+      const replyBlocks = [];
       for (const r of (turn.replies || [])) {
-        blocks.push(...P.parseMessageBlocks(r.content, r.images, 'assistant'));
+        replyBlocks.push(...P.parseMessageBlocks(r.content, r.images, 'assistant'));
       }
 
       let pCounter = 0;
-      const turnHtml = blocks.map(b => {
+      const renderBlock = b => {
         if (b.type === 'hud') {
           return state.prefs.showHud ? `<div class="nv-hud">${esc(b.text)}</div>` : '';
         }
@@ -673,7 +709,37 @@
         const formatted = P.formatNovelInline(b.text, { highlightDialogue: state.prefs.dialogueHl });
         return `<p class="${cls}" data-pkey="${esc(pKey)}" data-speaker="${esc(b.speaker || '')}" ${hl?.color ? `data-hl="${esc(hl.color)}"` : ''}>${formatted}</p>`
           + (hl?.memo ? `<span class="nv-memo-note" data-pkey="${esc(pKey)}">✎ ${esc(hl.memo)}</span>` : '');
-      }).join('');
+      };
+
+      const turnLabel = turn.prologue ? '프롤로그' : (turn.no ? `${turn.no}턴` : '');
+      const showNo = state.prefs.showTurnNo !== false;
+      let userSectionHtml = '';
+
+      if (userBlocks.length) {
+        const innerUser = userBlocks.map(renderBlock).filter(Boolean).join('');
+        if (innerUser) {
+          if (state.prefs.userMode === 'card') {
+            userSectionHtml = `
+              <div class="nv-user-card">
+                <div class="nv-user-head">
+                  <span class="nv-user-pill">나</span>
+                  ${showNo && turnLabel ? `<span>${esc(turnLabel)}</span>` : ''}
+                </div>
+                ${innerUser}
+              </div>
+            `;
+          } else if (state.prefs.userMode === 'subtle') {
+            userSectionHtml = (showNo && turnLabel ? `<div class="turn-divider"><span>${esc(turnLabel)} · 나</span></div>` : '') + innerUser;
+          } else {
+            userSectionHtml = (showNo && turnLabel && !turn.prologue ? `<div class="turn-divider"><span>${esc(turnLabel)}</span></div>` : '') + innerUser;
+          }
+        }
+      } else if (showNo && turnLabel && !turn.prologue) {
+        userSectionHtml = `<div class="turn-divider"><span>${esc(turnLabel)}</span></div>`;
+      }
+
+      const replySectionHtml = replyBlocks.map(renderBlock).filter(Boolean).join('');
+      const turnHtml = userSectionHtml + replySectionHtml;
 
       if (turnHtml) {
         parts.push(`<section class="novel-turn" data-turn-no="${turn.no ?? ''}">${turnHtml}</section>`);
@@ -728,21 +794,30 @@
             </div>
             <div class="sticker-layer" id="readerStickerLayer">${renderPlacedStickersHtml(chStickers)}</div>
             <footer class="paged-footer">
-              <div>
+              <div style="display:flex;align-items:center;gap:4px;min-width:0">
                 <button class="tbtn" id="btnPrevCh" ${state.chapterIdx <= 0 ? 'disabled' : ''}>‹ 이전 화</button>
-                <span style="margin:0 8px">${esc(curCh.title)}</span>
+                <span style="margin:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(curCh.title)}</span>
                 <button class="tbtn" id="btnNextCh" ${state.chapterIdx >= chapters.length - 1 ? 'disabled' : ''}>다음 화 ›</button>
               </div>
-              <div style="display:flex;align-items:center;gap:8px">
-                <button class="tbtn" id="btnPrevPg">◀</button>
-                <span class="num" id="pgCounter">1 / 1</span>
-                <button class="tbtn" id="btnNextPg">▶</button>
+              <div style="display:flex;align-items:center;gap:6px;flex:none">
+                <button class="tbtn" id="btnPrevPg" aria-label="이전 쪽">◀</button>
+                <span class="num" id="pgCounter">1 / 1쪽</span>
+                <button class="tbtn" id="btnNextPg" aria-label="다음 쪽">▶</button>
               </div>
             </footer>
           </div>
         </div>
       `;
-      requestAnimationFrame(() => updatePagedMetrics(chapters));
+      if (pagedResizeObserver) { try { pagedResizeObserver.disconnect(); } catch (_) {} pagedResizeObserver = null; }
+      requestAnimationFrame(() => {
+        updatePagedMetrics(chapters);
+        const vp = $('pagedViewport');
+        if (vp && typeof ResizeObserver === 'function') {
+          pagedResizeObserver = new ResizeObserver(() => updatePagedMetrics(chapters));
+          pagedResizeObserver.observe(vp);
+        }
+        document.fonts?.ready?.then(() => updatePagedMetrics(chapters)).catch(() => {});
+      });
     } else {
       stage.innerHTML = `
         ${drawerHtml}
@@ -766,16 +841,45 @@
     bindReaderInteractions(book, chapters);
   }
 
-  function updatePagedMetrics(chapters) {
+  function updatePagedMetrics() {
     const vp = $('pagedViewport');
     const cols = $('pagedCols');
-    if (!vp || !cols) return;
-    const step = vp.clientWidth + 72; // 한 스프레드 폭 + column-gap
-    const total = Math.max(1, Math.ceil((cols.scrollWidth + 10) / step));
+    const spread = $('stickerCanvasHost');
+    if (!vp || !cols || !spread) return;
+
+    const rawVw = Math.floor(vp.clientWidth);
+    const rawVh = Math.floor(vp.clientHeight);
+    if (rawVw < 40 || rawVh < 40) return;
+
+    // 좁은 모바일 세로 화면(뷰포트 560px 미만)에서는 양면 책장도 자동으로 한 페이지 단면 책장으로 깔끔하게 표시
+    const wantTwo = state.prefs.layout === 'paged2' && rawVw >= 560;
+    spread.classList.toggle('two-col', wantTwo);
+    spread.classList.toggle('one-col', !wantTwo);
+
+    const vw = Math.floor(vp.clientWidth);
+    const vh = Math.floor(vp.clientHeight);
+    const gap = wantTwo ? 72 : 64;
+    const evenVw = wantTwo ? (vw - (vw % 2)) : vw;
+    const colW = wantTwo ? Math.max(140, (evenVw - gap) / 2) : Math.max(140, evenVw);
+
+    cols.style.width = `${evenVw}px`;
+    cols.style.height = `${vh}px`;
+    cols.style.maxWidth = 'none';
+    cols.style.margin = '0';
+    cols.style.columnCount = wantTwo ? '2' : '1';
+    cols.style.columnWidth = `${colW}px`;
+    cols.style.columnGap = `${gap}px`;
+
+    const colPitch = colW + gap;
+    const totalCols = Math.max(1, Math.round((cols.scrollWidth + gap) / colPitch));
+    const total = wantTwo ? Math.max(1, Math.ceil(totalCols / 2)) : totalCols;
+    const step = wantTwo ? (colPitch * 2) : colPitch;
+
+    currentPageStep = step;
     state.pagedTotal = total;
     if (state.pagedIndex >= total) state.pagedIndex = total - 1;
     if (state.pagedIndex < 0) state.pagedIndex = 0;
-    cols.style.transform = `translateX(${-state.pagedIndex * step}px)`;
+    cols.style.transform = `translate3d(${-state.pagedIndex * step}px, 0, 0)`;
     if ($('pgCounter')) $('pgCounter').textContent = `${state.pagedIndex + 1} / ${total}쪽`;
   }
 
@@ -801,12 +905,74 @@
     updatePagedMetrics(chapters);
   }
 
+  function jumpToTurnInBook(book, chapters, targetTurnNo) {
+    const num = Math.floor(Number(targetTurnNo));
+    if (!Number.isFinite(num) || num < 0) {
+      showToast('이동할 턴 번호(숫자)를 입력해 주세요!');
+      return;
+    }
+    let chIdx = chapters.findIndex(c => c.turns.some(t => t.no === num));
+    if (chIdx < 0) {
+      chIdx = chapters.findIndex(c => (c.firstTurnNo ?? 0) <= num && num <= (c.lastTurnNo ?? 0));
+    }
+    if (chIdx < 0) {
+      const minNo = book.stats?.firstTurnNo || 1;
+      const maxNo = book.stats?.lastTurnNo || book.turns.length;
+      showToast(`이 책에는 ${minNo} ~ ${maxNo}턴이 들어 있어요.`);
+      return;
+    }
+    state.chapterIdx = chIdx;
+    state.pagedIndex = 0;
+    if (isMobileViewport()) state.drawerOpen = false;
+    renderReader();
+
+    requestAnimationFrame(() => {
+      const stage = $('readerStage');
+      const turnEl = stage?.querySelector(`.novel-turn[data-turn-no="${num}"]`);
+      if (!turnEl) return;
+      if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
+        updatePagedMetrics();
+        const cols = $('pagedCols');
+        if (cols && currentPageStep > 0) {
+          const relX = turnEl.getBoundingClientRect().left - cols.getBoundingClientRect().left;
+          state.pagedIndex = Math.max(0, Math.min(state.pagedTotal - 1, Math.floor((relX + 8) / currentPageStep)));
+          updatePagedMetrics();
+        }
+      } else {
+        turnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      turnEl.classList.add('jump-flash');
+      setTimeout(() => turnEl.classList.remove('jump-flash'), 1500);
+    });
+  }
+
   function buildReaderDrawerHtml(book, chapters) {
     const hls = Object.entries(book.highlights || {});
     const mems = book.memories || [];
+    const curUnit = Number(state.prefs.turnsPerChapter) || 20;
+    const minNo = book.stats?.firstTurnNo || 1;
+    const maxNo = book.stats?.lastTurnNo || book.stats?.turnCount || 1;
+    let toolsHtml = '';
     let listHtml = '';
 
     if (state.drawerTab === 'toc') {
+      toolsHtml = `
+        <div class="toc-tools">
+          <div class="toc-tool-row">
+            <span class="small sub" style="white-space:nowrap">1화 기준</span>
+            <div class="seg" id="tocUnitSeg">
+              <button type="button" data-u="20" class="${curUnit === 20 ? 'on' : ''}">20턴</button>
+              <button type="button" data-u="50" class="${curUnit === 50 ? 'on' : ''}">50턴</button>
+              <button type="button" data-u="100" class="${curUnit === 100 ? 'on' : ''}">100턴</button>
+              <button type="button" data-u="9999" class="${curUnit >= 9999 ? 'on' : ''}">통째로</button>
+            </div>
+          </div>
+          <form class="toc-jump-form" id="tocTurnJumpForm">
+            <input class="inp" id="tocTurnJumpInp" type="number" min="0" placeholder="턴 이동 (${minNo}~${maxNo}턴)">
+            <button type="submit" class="btn primary small">이동</button>
+          </form>
+        </div>
+      `;
       listHtml = chapters.map((c, i) => `
         <button class="toc-item ${i === state.chapterIdx ? 'on' : ''}" data-go-ch="${i}">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.title)} <span class="sub small">${esc(c.subtitle)}</span></span>
@@ -830,11 +996,12 @@
       <aside class="reader-drawer" id="readerDrawer">
         <div class="drawer-tabs">
           <div class="seg" style="width:100%">
-            <button style="flex:1" data-dtab="toc" class="${state.drawerTab === 'toc' ? 'on' : ''}">목차</button>
+            <button style="flex:1" data-dtab="toc" class="${state.drawerTab === 'toc' ? 'on' : ''}">목차(${chapters.length}화)</button>
             <button style="flex:1" data-dtab="hl" class="${state.drawerTab === 'hl' ? 'on' : ''}">형광펜(${hls.length})</button>
             <button style="flex:1" data-dtab="mem" class="${state.drawerTab === 'mem' ? 'on' : ''}">기억</button>
           </div>
         </div>
+        ${toolsHtml}
         <div class="drawer-list">${listHtml}</div>
       </aside>
     `;
@@ -850,10 +1017,73 @@
     if ($('pgPrevZone')) $('pgPrevZone').onclick = () => turnPage(-1, chapters);
     if ($('pgNextZone')) $('pgNextZone').onclick = () => turnPage(1, chapters);
 
+    // 모바일/태블릿 책장 모드 손가락 좌우 스와이프 넘기기 + 삽화 로드 시 쪽수 재계산
+    const vp = $('pagedViewport');
+    if (vp) {
+      let sx = 0, sy = 0, swiping = false;
+      vp.addEventListener('touchstart', e => {
+        if (state.selectedStickerId || e.touches.length !== 1) return;
+        sx = e.touches[0].clientX;
+        sy = e.touches[0].clientY;
+        swiping = true;
+      }, { passive: true });
+      vp.addEventListener('touchend', e => {
+        if (!swiping || state.selectedStickerId) return;
+        swiping = false;
+        const t = e.changedTouches?.[0];
+        if (!t) return;
+        const dx = t.clientX - sx, dy = t.clientY - sy;
+        if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          turnPage(dx < 0 ? 1 : -1, chapters);
+        }
+      }, { passive: true });
+      vp.querySelectorAll('img').forEach(im => {
+        if (!im.complete) im.addEventListener('load', () => updatePagedMetrics(), { once: true });
+      });
+    }
+
+    if ($('btnDismissPartial')) {
+      $('btnDismissPartial').onclick = async () => {
+        book.dismissedPartialNotice = true;
+        await S.saveBook(book);
+        renderReader();
+      };
+    }
+    if ($('btnRenumberFromOne')) {
+      $('btnRenumberFromOne').onclick = async () => {
+        const renum = P.finalizeBook({ ...book, preserveTurnNumbers: false, forceRenumberFromOne: true, truncatedStartTurn: 0, isRelativeRecent: false });
+        renum.dismissedPartialNotice = true;
+        Object.assign(book, renum);
+        await S.saveBook(book);
+        showToast('이 책의 턴 번호를 1턴부터 순서대로 다시 매겼어요!');
+        renderReader();
+      };
+    }
+
     if ($('drawerDim')) $('drawerDim').onclick = () => { state.drawerOpen = false; renderReader(); };
     const drawer = $('readerDrawer');
     if (drawer) {
       drawer.querySelectorAll('[data-dtab]').forEach(b => b.onclick = () => { state.drawerTab = b.dataset.dtab; renderReader(); });
+      if ($('tocUnitSeg')) {
+        $('tocUnitSeg').onclick = async e => {
+          const u = Number(e.target.dataset?.u);
+          if (!u) return;
+          const curFirstTurn = chapters[state.chapterIdx]?.turns?.[0]?.no || 1;
+          state.prefs.turnsPerChapter = u;
+          await savePrefs();
+          const nextChs = P.splitBookChapters(book, u);
+          const nextIdx = nextChs.findIndex(c => c.turns.some(t => t.no === curFirstTurn));
+          state.chapterIdx = Math.max(0, nextIdx);
+          state.pagedIndex = 0;
+          renderReader();
+        };
+      }
+      if ($('tocTurnJumpForm')) {
+        $('tocTurnJumpForm').onsubmit = e => {
+          e.preventDefault();
+          jumpToTurnInBook(book, chapters, $('tocTurnJumpInp')?.value);
+        };
+      }
       drawer.querySelectorAll('[data-go-ch]').forEach(b => b.onclick = () => {
         state.chapterIdx = Number(b.dataset.goCh);
         state.pagedIndex = 0;
@@ -1062,12 +1292,17 @@
           <input type="range" id="aaLh" min="1.55" max="2.25" step="0.05" value="${p.lineHeight}" style="width:130px">
         </div>
         <div class="aa-row">
-          <span class="small sub">내 채팅(유저)</span>
+          <span class="small sub">내 채팅(나)</span>
           <div class="seg" id="aaUser">
+            <button data-u="card" class="${p.userMode === 'card' ? 'on' : ''}" title="내가 보낸 채팅을 박스로 또렷하게 구분해요">박스</button>
+            <button data-u="subtle" class="${p.userMode === 'subtle' ? 'on' : ''}" title="왼쪽에 구분선으로 표시해요">선</button>
             <button data-u="blend" class="${p.userMode === 'blend' ? 'on' : ''}" title="내 대사·지문을 소설 문단으로 자연스럽게 이어 줘요">합본</button>
-            <button data-u="subtle" class="${p.userMode === 'subtle' ? 'on' : ''}" title="왼쪽에 은은한 선으로 표시해요">구분</button>
             <button data-u="hide" class="${p.userMode === 'hide' ? 'on' : ''}" title="AI 서술만 읽어요">숨김</button>
           </div>
+        </div>
+        <div class="aa-row">
+          <span class="small sub">턴 번호 표시</span>
+          <input type="checkbox" class="switch" id="aaTurnNo" ${p.showTurnNo !== false ? 'checked' : ''}>
         </div>
         <div class="aa-row">
           <span class="small sub">대사 강조 ("…")</span>
@@ -1095,9 +1330,10 @@
         <div class="aa-row">
           <span class="small sub">1화당 턴 수</span>
           <select class="inp" id="aaChSize">
-            <option value="15" ${p.turnsPerChapter === 15 ? 'selected' : ''}>15턴씩</option>
+            <option value="10" ${p.turnsPerChapter === 10 ? 'selected' : ''}>10턴씩</option>
             <option value="20" ${p.turnsPerChapter === 20 ? 'selected' : ''}>20턴씩 (권장)</option>
-            <option value="40" ${p.turnsPerChapter === 40 ? 'selected' : ''}>40턴씩</option>
+            <option value="50" ${p.turnsPerChapter === 50 ? 'selected' : ''}>50턴씩 (중편)</option>
+            <option value="100" ${p.turnsPerChapter === 100 ? 'selected' : ''}>100턴씩 (장편)</option>
             <option value="9999" ${p.turnsPerChapter >= 9999 ? 'selected' : ''}>한 권 통째로</option>
           </select>
         </div>
@@ -1115,6 +1351,7 @@
     $('aaLg').onclick = () => { p.size = Math.min(26, Number((p.size + 0.5).toFixed(1))); apply(); };
     $('aaLh').oninput = e => { p.lineHeight = Number(e.target.value); savePrefs(); renderReader(); };
     $('aaUser').onclick = e => { const v = e.target.dataset?.u; if (v) { p.userMode = v; apply(); } };
+    $('aaTurnNo').onchange = e => { p.showTurnNo = e.target.checked; apply(); };
     $('aaDlg').onchange = e => { p.dialogueHl = e.target.checked; apply(); };
     $('aaIndent').onchange = e => { p.indent = e.target.checked; apply(); };
     $('aaShowImg').onchange = e => { p.showImages = e.target.checked; apply(); };
@@ -1925,6 +2162,7 @@
           </div>
           <div class="sheet-ft">
             <button class="btn" id="expCancel">취소</button>
+            ${canShareFiles() ? `<button class="btn" id="expShareBtn">파일 공유 (폰·파일 앱)</button>` : ''}
             <button class="btn primary" id="expRunBtn">소장본 .html 다운로드</button>
           </div>
         </div>
@@ -1932,28 +2170,49 @@
     `;
 
     $('expBackdrop').onclick = $('expCancel').onclick = () => { host.innerHTML = ''; };
-    $('expRunBtn').onclick = async () => {
+    const bakeBlob = async () => {
       const embed = $('expEmbedSwitch').checked;
       const btn = $('expRunBtn');
+      const sBtn = $('expShareBtn');
       const prog = $('expProgBox');
       btn.disabled = true;
+      if (sBtn) sBtn.disabled = true;
       prog.hidden = false;
       prog.textContent = '소장본 파일을 굽는 중이에요…';
+      return X.buildStandaloneBookHtml(book, {
+        embedImages: embed,
+        customStickers: state.customStickers,
+        readerPrefs: state.prefs,
+        onProgress: (cur, tot) => { prog.textContent = `삽화 이미지를 박제하는 중… (${cur} / ${tot}장)`; },
+      });
+    };
+    $('expRunBtn').onclick = async () => {
       try {
-        const blob = await X.buildStandaloneBookHtml(book, {
-          embedImages: embed,
-          customStickers: state.customStickers,
-          readerPrefs: state.prefs,
-          onProgress: (cur, tot) => { prog.textContent = `삽화 이미지를 박제하는 중… (${cur} / ${tot}장)`; },
-        });
+        const blob = await bakeBlob();
         S.downloadBlob(blob, `${S.fileSafeName(book.title)}_소장본.html`);
         host.innerHTML = '';
         showToast('단독 소장본 .html 파일을 저장했어요!');
       } catch (e) {
-        prog.textContent = '오류: ' + e.message;
-        btn.disabled = false;
+        $('expProgBox').textContent = '오류: ' + e.message;
+        $('expRunBtn').disabled = false;
+        if ($('expShareBtn')) $('expShareBtn').disabled = false;
       }
     };
+    if ($('expShareBtn')) {
+      $('expShareBtn').onclick = async () => {
+        try {
+          const blob = await bakeBlob();
+          const fname = `${S.fileSafeName(book.title)}_소장본.html`;
+          const shared = await shareFileBlob(blob, fname, book.title);
+          if (!shared) S.downloadBlob(blob, fname);
+          host.innerHTML = '';
+        } catch (e) {
+          if (e.name !== 'AbortError') $('expProgBox').textContent = '오류: ' + e.message;
+          $('expRunBtn').disabled = false;
+          if ($('expShareBtn')) $('expShareBtn').disabled = false;
+        }
+      };
+    }
   }
 
   function openIosReaderMenuSheet(book, chapters) {
@@ -1974,11 +2233,8 @@
               <div class="group-row" id="iosActCover" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">표지 · 띠지 꾸미기</div>
               </div>
-              <div class="group-row" id="iosActQr" style="cursor:pointer">
-                <div class="grow" style="font-weight:550;color:var(--accent)">QR로 다른 기기(아이폰 · 안드로이드 · PC)에 보내기</div>
-              </div>
               <div class="group-row" id="iosActHtml" style="cursor:pointer">
-                <div class="grow" style="font-weight:550">단독 소장본 (.html) 파일로 저장</div>
+                <div class="grow" style="font-weight:550;color:var(--accent)">단독 소장본 (.html) 파일로 저장 · 공유</div>
               </div>
               <div class="group-row" id="iosActManage" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">삽화 오프라인 보관 · 도서 관리</div>
@@ -1993,7 +2249,6 @@
     $('iosRdSearch').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
     $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); host.innerHTML = ''; renderReader(); };
     $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
-    $('iosActQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('iosActManage').onclick = () => { host.innerHTML = ''; openBookDetailSheet(book); };
   }
@@ -2009,13 +2264,6 @@
             <div class="group">
               <div class="group-row">
                 <div class="grow">
-                  <div style="font-weight:550">QR로 폰 · 태블릿 · PC에 바로 보내기</div>
-                  <div class="small sub">아이폰 · 안드로이드 카메라로 QR만 비추면 표지·형광펜·스티커까지 3초 만에 옮겨져요</div>
-                </div>
-                <button class="btn primary" id="dtOpenQr">QR 보내기</button>
-              </div>
-              <div class="group-row">
-                <div class="grow">
                   <div style="font-weight:550">표지 · 도서 정보 꾸미기</div>
                   <div class="small sub">표지 레이아웃·색상·띠지 문구·삽화 표지를 바꿔요</div>
                 </div>
@@ -2024,9 +2272,9 @@
               <div class="group-row">
                 <div class="grow">
                   <div style="font-weight:550">단독 소장본 (.html) 파일로 내보내기</div>
-                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요</div>
+                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요 (폰으로 보내서 바로 열람 가능)</div>
                 </div>
-                <button class="btn" id="dtOpenHtml">소장본 .html</button>
+                <button class="btn primary" id="dtOpenHtml">소장본 .html</button>
               </div>
               <div class="group-row">
                 <div class="grow">
@@ -2056,7 +2304,6 @@
       </div>
     `;
     $('dtBackdrop').onclick = $('dtClose').onclick = () => { host.innerHTML = ''; };
-    $('dtOpenQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('dtOpenCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('dtOpenHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('dtArchiveImgs').onclick = async () => {
@@ -2117,7 +2364,7 @@
     };
   }
 
-  // ---------- 6.5 QR 코드 & 6자리 코드 실시간 무선 전송 + 원클릭 앱 설치 ----------
+  // ---------- 6.5 앱 설치 안내 (100% 로컬 동작 · 외부 서버 통신 0바이트) ----------
   function syncInstallButtonsVisibility() {
     const sideBtn = $('btnInstallAppSide');
     if (sideBtn) sideBtn.hidden = isRunningStandalone();
@@ -2158,15 +2405,15 @@
               <div class="group-row" style="${!isIOS && !isAndroid ? 'background:color-mix(in srgb,var(--accent) 8%,transparent)' : ''}">
                 <div class="grow">
                   <div style="font-weight:620">💻 PC 크롬 · 엣지 · 웨일 ${!isIOS && !isAndroid ? '(현재 기기)' : ''}</div>
-                  <div class="small sub" style="margin-top:3px">브라우저 오른쪽 맨 위 <b>⋮ 메뉴 → [전송, 공유, 저장] → [페이지 앱으로 설치...]</b>를 누르면 바탕화면·독(Dock)에 진짜 앱으로 깔려요.<br><span style="opacity:.85">※ 시크릿 창에서는 크롬 정책상 설치 버튼이 숨겨지며, 이미 설치된 경우 주소창에 [앱에서 열기] 아이콘이 떠요!</span></div>
+                  <div class="small sub" style="margin-top:3px">브라우저 오른쪽 맨 위 <b>⋮ 메뉴 → [전송, 공유, 저장] → [페이지 앱으로 설치...]</b>를 누르면 바탕화면·독(Dock)에 진짜 앱으로 깔려요.</div>
                 </div>
               </div>
               <div class="group-row" style="${isIOS ? 'background:color-mix(in srgb,var(--accent) 8%,transparent)' : ''}">
                 <div class="grow">
                   <div style="font-weight:620">📱 아이폰 · 아이패드 ${isIosChrome ? '(크롬 사용 중)' : isIOS ? '(사파리 사용 중)' : '(사파리 · 크롬)'}</div>
                   <div class="small sub" style="margin-top:3px">
-                    • <b>아이폰 크롬</b>: 주소창 오른쪽 <b>공유(↑) 아이콘 → [더보기(⋯)] → [홈 화면에 추가]</b><br>
-                    • <b>아이폰 사파리</b>: 화면 아래쪽 <b>공유(↑) 아이콘 → [홈 화면에 추가]</b>
+                    • <b>아이폰 사파리</b>: 화면 아래쪽 <b>공유(↑) 아이콘 → [홈 화면에 추가]</b><br>
+                    • <b>아이폰 크롬</b>: 주소창 오른쪽 <b>공유(↑) 아이콘 → [더보기(⋯)] → [홈 화면에 추가]</b>
                   </div>
                 </div>
               </div>
@@ -2185,405 +2432,80 @@
     $('instBackdrop').onclick = $('instClose').onclick = () => { host.innerHTML = ''; };
   }
 
-  function fmtByteSize(bytes) {
-    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  }
-
-  async function applyIncomingQrPayload(payload) {
-    let added = 0, updated = 0, diaryCnt = 0, stCnt = 0;
-    let firstBookId = null;
-
-    if (Array.isArray(payload?.stickers)) {
-      for (const st of payload.stickers) {
-        if (st && st.id) { await S.idb.put('stickers', st); stCnt++; }
-      }
-    }
-    if (Array.isArray(payload?.diary)) {
-      for (const d of payload.diary) {
-        if (d && d.date) { await S.saveDiaryEntry(d); diaryCnt++; }
-      }
-    }
-    const books = payload?.kind === 'single-book' && payload.book
-      ? [payload.book]
-      : (Array.isArray(payload?.books) ? payload.books : []);
-
-    for (const b of books) {
-      if (!b || !Array.isArray(b.turns)) continue;
-      const r = await upsertImportedBook(b);
-      if (!firstBookId) firstBookId = r.book.id;
-      if (r.updated) updated++; else added++;
-    }
-    await reloadDataFromIdb();
-    return { added, updated, totalBooks: added + updated, diaryCnt, stCnt, firstBookId };
-  }
-
-  function openQrSyncSheet({ mode = 'send', singleBook = null, autoCode = '' } = {}) {
-    closeActiveQrSession();
-    const host = $('sheetHost');
-    let curTab = autoCode ? 'receive' : (mode === 'receive' ? 'receive' : 'send');
-    let sendScope = singleBook ? ('book:' + singleBook.id) : 'all';
-
-    const inApp = Q.detectInAppBrowser();
-
-    function closeSheet() {
-      closeActiveQrSession();
-      host.innerHTML = '';
-    }
-
-    function paint() {
-      closeActiveQrSession();
-      const hasBooks = state.books.length > 0;
-      const hasAnyData = hasBooks || state.diaryMap.size > 0 || state.customStickers.length > 0;
-
-      const inAppHtml = inApp.isInApp ? `
-        <div class="qr-inapp-warn">
-          <b>⚠️ 인앱 브라우저(${esc(inApp.appName)})로 열렸어요!</b><br>
-          카톡·인스타 내장 창에서 받으면 앱을 닫았을 때 서재가 초기화될 수 있어요.
-          ${inApp.isAndroid
-            ? `<div style="margin-top:7px"><button type="button" class="btn primary" id="btnQrOpenChrome">크롬 브라우저로 열어서 안전하게 받기</button></div>`
-            : `<br>아이폰 <b>기본 카메라 앱</b>으로 QR을 찍거나 오른쪽 아래 <b>[⋯ → Safari로 열기]</b>를 추천해요!`}
-        </div>
-      ` : '';
-
-      let bodyInner = '';
-      if (curTab === 'send') {
-        if (!hasAnyData) {
-          bodyInner = `
-            <div class="qr-box-wrap" style="padding:28px 16px">
-              <div style="font-weight:620">아직 보낼 책이나 일기가 없어요</div>
-              <div class="small sub">먼저 이 기기에 채팅 로그를 불러오거나, 상단에서 <b>[받기 (코드 입력)]</b> 탭을 눌러 다른 기기에서 받아 보세요!</div>
-              <button type="button" class="btn primary" id="qrSwitchToRecv">다른 기기에서 받기로 전환</button>
-            </div>
-          `;
-        } else {
-          bodyInner = `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <span class="small sub" style="font-weight:550">보낼 범위</span>
-              <select class="inp" id="qrScopeSel" style="flex:1;min-width:190px">
-                <option value="all" ${sendScope === 'all' ? 'selected' : ''}>전체 서재 통째로 (책 ${state.books.length}권 · 일기 ${state.diaryMap.size}개 · 내 스티커)</option>
-                ${state.books.map(b => `<option value="book:${esc(b.id)}" ${sendScope === 'book:' + b.id ? 'selected' : ''}>이 책 1권만 — 『${esc(b.title)}』</option>`).join('')}
-              </select>
-            </div>
-            <div class="qr-box-wrap">
-              <div class="qr-svg-card" id="qrSvgMount">
-                <span class="small sub">QR 준비 중…</span>
-              </div>
-              <div class="qr-code-pill">
-                <span class="small sub">6자리 코드</span>
-                <span class="qr-code-num" id="qrCodeLabel">--- - ---</span>
-                <button type="button" class="btn" id="qrCopyLinkBtn" style="padding:2px 8px;font-size:11.5px">링크 복사</button>
-              </div>
-              <div style="width:100%;max-width:340px;display:flex;flex-direction:column;gap:6px">
-                <div class="qr-prog-track" id="qrSendProgWrap" hidden><div class="qr-prog-bar" id="qrSendProgBar" style="width:0%"></div></div>
-                <div class="small" id="qrSendStatus" style="font-weight:550;color:var(--label)">연결 채널을 여는 중…</div>
-                <div class="small sub" id="qrSendMeta">아이폰 · 안드로이드 · 태블릿 기본 카메라로 QR을 비추면 바로 서재에 꽂혀요!</div>
-              </div>
-            </div>
-            <div class="small sub" style="text-align:center;line-height:1.5">
-              전송이 끝날 때까지 이 창을 켜 두세요 · AES-256 종단간 암호화 (서버에 대화 저장 0바이트)
-            </div>
-          `;
-        }
-      } else {
-        bodyInner = `
-          ${inAppHtml}
-          <div class="qr-box-wrap" style="padding:22px 16px">
-            <div style="font-weight:620;font-size:14.5px">보내는 기기 화면의 6자리 숫자 코드</div>
-            <div class="small sub">아이폰 · 안드로이드는 기본 카메라로 QR을 바로 찍어도 되고, 아래에 6자리 숫자를 직접 쳐도 똑같이 받아져요!</div>
-            <input id="qrPinInp" class="inp qr-pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="000 - 000" value="${esc(autoCode ? Q.formatSixDigitCode(autoCode) : '')}">
-            <div style="display:flex;gap:8px;width:100%;max-width:240px">
-              <button type="button" class="btn primary" id="qrStartRecvBtn" style="width:100%;min-height:36px;font-weight:600">연결해서 바로 받기</button>
-            </div>
-            <div style="width:100%;max-width:340px;display:flex;flex-direction:column;gap:6px;margin-top:4px">
-              <div class="qr-prog-track" id="qrRecvProgWrap" hidden><div class="qr-prog-bar" id="qrRecvProgBar" style="width:0%"></div></div>
-              <div class="small" id="qrRecvStatus" style="font-weight:550;color:var(--label-2)"></div>
-            </div>
-          </div>
-        `;
-      }
-
-      host.innerHTML = `
-        <div class="sheet-backdrop" id="qrBackdrop">
-          <div class="sheet" style="max-width:480px" onclick="event.stopPropagation()">
-            <div class="sheet-hd" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <h3>📲 QR 무선 전송 <span class="small sub" style="font-weight:450">아이폰 · 안드로이드 · PC</span></h3>
-              <div class="seg" id="qrTabSeg">
-                <button type="button" data-qtab="send" class="${curTab === 'send' ? 'on' : ''}">보내기 (QR)</button>
-                <button type="button" data-qtab="receive" class="${curTab === 'receive' ? 'on' : ''}">받기 (코드)</button>
-              </div>
-            </div>
-            <div class="sheet-bd" style="display:flex;flex-direction:column;gap:12px">
-              ${bodyInner}
-            </div>
-            <div class="sheet-ft">
-              ${curTab === 'send' && hasAnyData ? `<button type="button" class="btn" id="qrRefreshBtn">새 QR 발급</button>` : ''}
-              <button type="button" class="btn primary" id="qrCloseBtn" style="min-width:88px">닫기</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      $('qrBackdrop').onclick = $('qrCloseBtn').onclick = closeSheet;
-      $('qrTabSeg').onclick = e => {
-        const t = e.target.dataset?.qtab;
-        if (t && t !== curTab) { curTab = t; autoCode = ''; paint(); }
-      };
-      if ($('qrSwitchToRecv')) $('qrSwitchToRecv').onclick = () => { curTab = 'receive'; paint(); };
-      if ($('qrRefreshBtn')) $('qrRefreshBtn').onclick = () => paint();
-      if ($('qrScopeSel')) $('qrScopeSel').onchange = e => { sendScope = e.target.value; paint(); };
-      if ($('btnQrOpenChrome')) {
-        $('btnQrOpenChrome').onclick = () => {
-          const targetUrl = autoCode ? `${location.origin}${location.pathname}#qr=${String(autoCode).replace(/\D/g, '')}` : location.href;
-          Q.openExternalChromeOnAndroid(targetUrl);
-        };
-      }
-
-      if (curTab === 'send' && hasAnyData) {
-        bootSender();
-      } else if (curTab === 'receive') {
-        const inp = $('qrPinInp');
-        const btn = $('qrStartRecvBtn');
-        inp.oninput = () => {
-          const digits = inp.value.replace(/\D/g, '').slice(0, 6);
-          inp.value = digits.length > 3 ? `${digits.slice(0, 3)} - ${digits.slice(3)}` : digits;
-        };
-        inp.onkeydown = e => { if (e.key === 'Enter') btn.click(); };
-        btn.onclick = () => bootReceiver(inp.value);
-        if (autoCode && String(autoCode).replace(/\D/g, '').length === 6) {
-          bootReceiver(autoCode);
-        }
-      }
-    }
-
-    async function bootSender() {
-      let payloadObj = null;
-      let summary = null;
-      if (sendScope.startsWith('book:')) {
-        const bid = sendScope.slice(5);
-        const b = state.books.find(x => x.id === bid) || state.books[0];
-        const usedCustomIds = new Set((b.stickers || []).map(s => s.stickerId));
-        const relatedStickers = state.customStickers.filter(cs => usedCustomIds.has(cs.id));
-        payloadObj = { kind: 'single-book', book: b, stickers: relatedStickers };
-        summary = { kind: 'single-book', title: b.title, bookCount: 1, diaryCount: 0 };
-      } else {
-        payloadObj = {
-          kind: 'full-library',
-          books: state.books,
-          diary: [...state.diaryMap.values()],
-          stickers: state.customStickers,
-        };
-        summary = {
-          kind: 'full-library',
-          title: `전체 서재 (${state.books.length}권)`,
-          bookCount: state.books.length,
-          diaryCount: state.diaryMap.size,
-        };
-      }
-
-      try {
-        const sess = await Q.startSenderSession({
-          payloadObj,
-          summary,
-          onState: st => {
-            const stEl = $('qrSendStatus');
-            const barWrap = $('qrSendProgWrap');
-            const bar = $('qrSendProgBar');
-            if (!stEl) return;
-            if (st.phase === 'connecting') {
-              stEl.textContent = '전송 채널 연결 중…';
-            } else if (st.phase === 'waiting') {
-              stEl.textContent = '📱 카메라로 QR을 비추거나 6자리 코드를 입력해 주세요';
-            } else if (st.phase === 'preparing' || st.phase === 'sending') {
-              if (barWrap) barWrap.hidden = false;
-              if (bar) { bar.classList.remove('ok'); bar.style.width = `${st.progress || 5}%`; }
-              stEl.textContent = `⚡ 받는 기기와 연결됨! 암호화 전송 중… (${st.progress || 0}%)`;
-            } else if (st.phase === 'done') {
-              if (barWrap) barWrap.hidden = false;
-              if (bar) { bar.classList.add('ok'); bar.style.width = '100%'; }
-              stEl.textContent = '✓ 전송 완료! 받는 기기 서재에 안전하게 저장되었어요.';
-              showToast('QR 무선 전송이 완료되었어요!');
-            } else if (st.phase === 'expired' || st.phase === 'error') {
-              stEl.textContent = '⚠️ ' + (st.message || '연결 오류');
-            }
-          },
-        });
-        activeQrSession = sess;
-        if ($('qrSvgMount')) $('qrSvgMount').innerHTML = sess.qrSvg;
-        if ($('qrCodeLabel')) $('qrCodeLabel').textContent = sess.formattedCode;
-        if ($('qrSendMeta')) {
-          $('qrSendMeta').textContent = `${summary.kind === 'single-book' ? `『${summary.title}』 1권` : `책 ${summary.bookCount}권 · 일기 ${summary.diaryCount}개`} (${fmtByteSize(sess.rawBytesLength)}) · 아이폰 · 안드로이드 모두 호환`;
-        }
-        if ($('qrCopyLinkBtn')) {
-          $('qrCopyLinkBtn').onclick = async () => {
-            try {
-              await navigator.clipboard.writeText(sess.qrUrl);
-              showToast('바로 받기 링크를 복사했어요! 받는 기기 브라우저에서 열면 바로 받아져요.');
-            } catch (_) {
-              showToast('코드: ' + sess.formattedCode);
-            }
-          };
-        }
-      } catch (err) {
-        if ($('qrSendStatus')) $('qrSendStatus').textContent = '오류: ' + err.message;
-      }
-    }
-
-    async function bootReceiver(rawPin) {
-      const digits = String(rawPin || '').replace(/\D/g, '');
-      const stEl = $('qrRecvStatus');
-      const barWrap = $('qrRecvProgWrap');
-      const bar = $('qrRecvProgBar');
-      const btn = $('qrStartRecvBtn');
-      if (digits.length !== 6) {
-        if (stEl) stEl.textContent = '6자리 숫자 코드를 모두 입력해 주세요!';
-        return;
-      }
-      closeActiveQrSession();
-      if (btn) btn.disabled = true;
-      if (barWrap) barWrap.hidden = false;
-      if (bar) { bar.classList.remove('ok'); bar.style.width = '4%'; }
-
-      let importRes = null;
-      try {
-        activeQrSession = await Q.startReceiverSession({
-          code: digits,
-          onPayload: async payload => {
-            importRes = await applyIncomingQrPayload(payload);
-          },
-          onState: st => {
-            if (!stEl) return;
-            if (st.phase === 'connecting' || st.phase === 'handshaking') {
-              stEl.textContent = `보내는 기기(${st.code})와 암호화 연결 중…`;
-            } else if (st.phase === 'receiving') {
-              if (bar) bar.style.width = `${st.progress || 8}%`;
-              const label = st.summary?.title ? `『${st.summary.title}』` : '서재 데이터';
-              stEl.textContent = `📥 ${label} 받는 중… (${st.progress || 0}%)`;
-            } else if (st.phase === 'done') {
-              if (bar) { bar.classList.add('ok'); bar.style.width = '100%'; }
-              stEl.textContent = '✓ 서재에 모두 저장했어요!';
-              setTimeout(() => {
-                closeSheet();
-                if (importRes?.totalBooks === 1 && importRes.firstBookId && !importRes.diaryCnt) {
-                  openBookReader(importRes.firstBookId);
-                  showToast('QR로 받은 책을 서재에 꽂고 바로 펼쳤어요!');
-                } else {
-                  setNav('all');
-                  showToast(`QR 전송 완료! (책 ${importRes?.totalBooks || 0}권${importRes?.diaryCnt ? ` · 일기 ${importRes.diaryCnt}개` : ''})`);
-                }
-              }, 550);
-            } else if (st.phase === 'error') {
-              if (btn) btn.disabled = false;
-              stEl.textContent = '⚠️ ' + (st.message || '받기 실패');
-            }
-          },
-        });
-      } catch (err) {
-        if (btn) btn.disabled = false;
-        if (stEl) stEl.textContent = '⚠️ ' + err.message;
-      }
-    }
-
-    paint();
-  }
-
-  function checkUrlQrHash() {
-    const h = location.hash || '';
-    const m = h.match(/(?:^|[#&])qr=(\d{6})\b/);
-    if (!m) return false;
-    const code = m[1];
-    try {
-      history.replaceState(null, '', location.pathname + location.search);
-    } catch (_) {}
-    openQrSyncSheet({ mode: 'receive', autoCode: code });
-    return true;
-  }
-
   // ---------- 7. 소장 · 연동 설정 화면 ----------
   function renderSettingsView() {
     $('tbHeading').textContent = '소장 · 연동 설정';
-    $('tbSub').textContent = '내 컴퓨터 영구 소장 폴더, 전체 백업, 크랙 원클릭 연동 스크립트를 관리해요';
+    $('tbSub').textContent = '100% 내 기기 로컬 보관 · 전체 파일 백업 · 크랙 원클릭 연동 스크립트';
     $('tbTools').innerHTML = '';
 
     const liveFolder = S.getFolderName();
     const userscriptUrl = new URL('userscript/crack-library.user.js', location.href).href;
 
+    const pcFolderSection = CAN_PICK_DIR ? `
+      <div>
+        <div style="font-weight:650;margin:0 2px 8px">1. 내 컴퓨터 폴더 영구 소장 (권장 · PC)</div>
+        <div class="group">
+          <div class="group-row">
+            <div class="grow">
+              <div style="font-weight:550">${liveFolder ? `연결됨: 📁 ${esc(liveFolder)}` : '내 PC의 서재 폴더 연결하기'}</div>
+              <div class="small sub">지정한 내 컴퓨터 폴더 안에 모든 책(<code>books/</code>), 플레이 다이어리(<code>diary/</code>), 내 스티커가 파일로 실시간 자동 저장돼요. 브라우저 캐시를 지워도 절대 날아가지 않아요.</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn primary" id="stConnectFolder">${liveFolder ? '다른 폴더 고르기' : '폴더 선택하기'}</button>
+              ${liveFolder ? `<button class="btn" id="stDisconnectFolder">연결 해제</button>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+    ` : '';
+
     $('mainView').innerHTML = `
       <div style="max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:22px">
-        <div>
-          <div style="font-weight:650;margin:0 2px 8px">1. 내 컴퓨터 폴더 영구 소장 (권장)</div>
-          <div class="group">
-            <div class="group-row">
-              <div class="grow">
-                <div style="font-weight:550">${liveFolder ? `연결됨: 📁 ${esc(liveFolder)}` : '내 PC의 서재 폴더 연결하기'}</div>
-                <div class="small sub">지정한 내 컴퓨터 폴더 안에 모든 책(<code>books/</code>), 플레이 다이어리(<code>diary/</code>), 내 스티커가 파일로 실시간 자동 저장돼요. 브라우저 캐시를 지워도 절대 날아가지 않아요.</div>
-              </div>
-              <div style="display:flex;gap:6px">
-                <button class="btn primary" id="stConnectFolder">${liveFolder ? '다른 폴더 고르기' : '폴더 선택하기'}</button>
-                ${liveFolder ? `<button class="btn" id="stDisconnectFolder">연결 해제</button>` : ''}
-              </div>
-            </div>
-          </div>
-        </div>
+        ${pcFolderSection}
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">2. 크랙(crack.wrtn.ai) 채팅방 원클릭 연동</div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '2.' : '1.'} 파일 백업 & 다른 기기(폰 · 태블릿 · PC)로 옮기기</div>
           <div class="group">
-            <div class="group-row">
-              <div class="grow">
-                <div style="font-weight:550">크랙 라이브러리 연동 유저스크립트 설치 (Tampermonkey)</div>
-                <div class="small sub">설치하면 크랙 채팅방 오른쪽 패널에 <b>「크랙 라이브러리로 보내기」</b> 버튼이 생겨요. 누르면 지금 채팅방 대화 전체를 읽어 이 서재로 바로 꽂아 줘요! (이어서 플레이한 뒤 다시 누르면 표지·형광펜은 그대로 두고 새 턴만 업데이트돼요)</div>
-              </div>
-              <a class="btn primary" href="${esc(userscriptUrl)}" target="_blank" rel="noopener">유저스크립트 설치</a>
-            </div>
-            <div class="group-row">
-              <div class="grow">
-                <div style="font-weight:550">파일로 직접 불러오기 (설치 없이 이용)</div>
-                <div class="small sub">「크랙 채팅 편의 기능」 등에서 받은 TXT · JSON · MD · HTML · EPUB 파일을 서재 화면 어디에나 끌어다 놓으면 자동으로 책이 만들어져요.</div>
-              </div>
-              <button class="btn" onclick="document.getElementById('fileInput').click()">파일 고르기</button>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <div style="font-weight:650;margin:0 2px 8px">3. PC ↔ 아이폰 · 안드로이드 · 태블릿 QR 무선 전송 & 백업</div>
-          <div class="group">
-            <div class="group-row">
-              <div class="grow">
-                <div style="font-weight:550">📲 QR 코드 · 6자리 코드 3초 무선 전송 (아이폰 · 안드로이드 공용)</div>
-                <div class="small sub">ZIP 파일이나 카톡·파일 앱을 거칠 필요 없이, 보내는 기기에서 QR을 띄우고 <b>아이폰 · 안드로이드 · 아이패드 · 갤탭</b> 카메라로 비추면(또는 6자리 숫자 코드를 입력하면) 책·표지·형광펜·스티커·다이어리가 암호화 직통으로 바로 꽂혀요! 폰 → PC 역방향 전송도 그대로 돼요.</div>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button class="btn primary" id="stQrSend">QR로 보내기</button>
-                <button class="btn" id="stQrRecv">코드로 받기</button>
-              </div>
-            </div>
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip)</div>
-                <div class="small sub">지금 서재의 책 ${state.books.length}권과 일기 ${state.diaryMap.size}개, 커스텀 스티커 ${state.customStickers.length}개를 ZIP 파일 하나로 내려받아요.</div>
+                <div class="small sub">외부 서버를 전혀 거치지 않고 지금 서재의 책 ${state.books.length}권과 일기 ${state.diaryMap.size}개, 커스텀 스티커 ${state.customStickers.length}개를 ZIP 파일 하나로 묶어 저장해요. 에어드롭·파일 앱·카톡 나에게 보내기로 폰에 옮긴 뒤 불러오면 그대로 복원돼요!</div>
               </div>
-              <button class="btn" id="stExportZip">전체 백업 ZIP 받기</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${canShareFiles() ? `<button class="btn" id="stShareZip">파일 공유</button>` : ''}
+                <button class="btn primary" id="stExportZip">전체 백업 ZIP 받기</button>
+              </div>
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">백업 · 소장본 파일 불러오기</div>
-                <div class="small sub">내보낸 백업(.zip / .json)이나 단독 소장본(.html)을 넣어 복원해요.</div>
+                <div style="font-weight:550">채팅 로그 · 백업(.zip) · 단독 소장본(.html) 불러오기</div>
+                <div class="small sub">크랙 채팅 다운로더(CCD) 및 로그 저장 스크립트의 TXT · JSON · MD · HTML · EPUB · 분할 ZIP 파일을 모두 지원해요.</div>
               </div>
-              <button class="btn" onclick="document.getElementById('fileInput').click()">파일 불러오기</button>
+              <button class="btn" id="stImportBtn">파일 불러오기</button>
             </div>
           </div>
         </div>
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">4. 바탕화면 · 홈 화면 앱 설치 & 테마</div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '3.' : '2.'} 크랙(crack.wrtn.ai) 2,000턴+ 채팅방 원클릭 연동</div>
+          <div class="group">
+            <div class="group-row">
+              <div class="grow">
+                <div style="font-weight:550">크랙 라이브러리 연동 유저스크립트 설치 (PC Tampermonkey)</div>
+                <div class="small sub">2,000턴이 넘는 초장편 채팅방도 <b>1턴부터 끝까지 빠짐없이</b> 읽어 서재로 바로 꽂거나 전체 <code>.json</code> 파일로 내려받을 수 있어요! (※ 일반 CCD 다운로더는 기본 1,000턴 제한으로 앞부분이 잘릴 수 있어요)</div>
+              </div>
+              <a class="btn primary" href="${esc(userscriptUrl)}" target="_blank" rel="noopener">유저스크립트 설치</a>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '4.' : '3.'} 앱 설치 & 개인정보 보호</div>
           <div class="group">
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">${isRunningStandalone() ? '✓ 현재 독립 앱으로 실행 중이에요' : '바탕화면 · 독(Dock) · 폰 홈 화면에 앱으로 설치'}</div>
-                <div class="small sub">크롬 주소창 아이콘을 찾을 필요 없이 오른쪽 버튼을 누르면 바로 앱 설치 창(또는 현재 브라우저별 2초 설치 안내)이 열려요.</div>
+                <div class="small sub">앱으로 추가해 두면 인터넷이 없는 오프라인에서도 내 서재와 다이어리를 바로 열 수 있어요.</div>
               </div>
               <button class="btn primary" id="stInstallApp" ${isRunningStandalone() ? 'disabled' : ''}>${isRunningStandalone() ? '설치됨' : '앱으로 설치'}</button>
             </div>
@@ -2594,37 +2516,48 @@
               </div>
               <div class="seg" id="stThemeSeg">
                 <button data-th="auto" class="${state.prefs.appTheme === 'auto' ? 'on' : ''}">시스템 맞춤</button>
-                <button data-th="light" class="${state.prefs.appTheme === 'light' ? 'on' : ''}">맥 라이트</button>
-                <button data-th="dark" class="${state.prefs.appTheme === 'dark' ? 'on' : ''}">맥 다크</button>
+                <button data-th="light" class="${state.prefs.appTheme === 'light' ? 'on' : ''}">라이트</button>
+                <button data-th="dark" class="${state.prefs.appTheme === 'dark' ? 'on' : ''}">다크</button>
               </div>
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">100% 내 기기 로컬 동작 (서버 저장 0%)</div>
-                <div class="small sub">크랙 라이브러리는 외부 서버에 대화 내용을 저장하지 않아요. QR 전송도 브라우저 안에서 AES-256으로 암호화되어 직통 전달돼요.</div>
+                <div style="font-weight:550">외부 서버 통신 0바이트 · 100% 내 기기 로컬 보호</div>
+                <div class="small sub">외부 중계 서버·QR 전송 서버·애널리틱스·추적 코드가 단 한 줄도 들어 있지 않아요. 내 모든 채팅 로그와 일기는 오직 내 브라우저와 내 파일 안에서만 처리돼요.</div>
               </div>
-              <span class="tag green">오프라인 · 안전</span>
+              <span class="tag green">100% 로컬 · 안전</span>
             </div>
           </div>
         </div>
       </div>
     `;
 
-    $('stConnectFolder').onclick = handleConnectFolder;
+    if ($('stConnectFolder')) $('stConnectFolder').onclick = handleConnectFolder;
     if ($('stDisconnectFolder')) $('stDisconnectFolder').onclick = async () => {
       await S.disconnectLocalFolder();
       state.folderStatus = { state: 'none', name: '' };
-      showToast('폴더 연결을 해제했어요. (폴더 안의 파일들은 그대로 안전하게 남아 있어요)');
+      showToast('폴더 연결을 해제했어요. (폴더 안의 파일들은 그대로 남아 있어요)');
       renderMain();
     };
-    $('stQrSend').onclick = () => openQrSyncSheet({ mode: 'send' });
-    $('stQrRecv').onclick = () => openQrSyncSheet({ mode: 'receive' });
+    $('stImportBtn').onclick = () => $('fileInput').click();
     $('stInstallApp').onclick = triggerAppInstall;
     $('stExportZip').onclick = async () => {
       const blob = await S.exportFullBackupZip();
       S.downloadBlob(blob, `크랙라이브러리_전체백업_${fmtYmd(new Date())}.zip`);
       showToast('전체 서재 백업 ZIP 파일을 저장했어요!');
     };
+    if ($('stShareZip')) {
+      $('stShareZip').onclick = async () => {
+        try {
+          const blob = await S.exportFullBackupZip();
+          const fname = `크랙라이브러리_전체백업_${fmtYmd(new Date())}.zip`;
+          const ok = await shareFileBlob(blob, fname, '크랙 라이브러리 백업');
+          if (!ok) S.downloadBlob(blob, fname);
+        } catch (e) {
+          if (e.name !== 'AbortError') showToast('공유 오류: ' + e.message);
+        }
+      };
+    }
     $('stThemeSeg').onclick = async e => {
       const th = e.target.dataset?.th; if (!th) return;
       state.prefs.appTheme = th;
@@ -2638,6 +2571,7 @@
     const files = [...(fileList || [])];
     if (!files.length) return;
     let added = 0, updated = 0, backupRestored = false;
+    const collectedBooks = [];
 
     for (const file of files) {
       try {
@@ -2647,27 +2581,37 @@
           await reloadDataFromIdb();
           backupRestored = true;
         } else if (res.kind === 'books') {
-          for (const b of res.books) {
-            const r = await upsertImportedBook(b);
-            if (r.updated) updated++; else added++;
-          }
+          for (const b of res.books) collectedBooks.push({ book: b, filename: file.name });
         } else if (res.kind === 'book') {
-          const r = await upsertImportedBook(res.book);
-          if (r.updated) updated++; else added++;
-          if (files.length === 1) {
-            openBookReader(r.book.id);
-            showToast(r.updated ? `『${r.book.title}』에 새 대화 턴을 업데이트했어요!` : `『${r.book.title}』 책을 서재에 꽂았어요!`);
-            return;
-          }
+          collectedBooks.push({ book: res.book, filename: file.name });
         }
       } catch (e) {
         console.error(e);
-        showToast(`${file.name} 파일을 읽지 못했어요: ${e.message}`, 4500);
+        showToast(`${file.name} 파일을 읽지 못했어요: ${e.message}`);
       }
     }
 
+    const mergedList = P.mergeSplitBookList(collectedBooks);
+    let lastOpenedBook = null;
+    for (const b of mergedList) {
+      const r = await upsertImportedBook(b);
+      lastOpenedBook = r.book;
+      if (r.updated) updated++; else added++;
+    }
+
+    if (mergedList.length === 1 && lastOpenedBook && !backupRestored) {
+      openBookReader(lastOpenedBook.id);
+      const trunc = lastOpenedBook.stats?.truncatedStartTurn;
+      if (trunc > 1) {
+        showToast(`『${lastOpenedBook.title}』 (${trunc}~${lastOpenedBook.stats.lastTurnNo}턴) 도서를 열었어요!`);
+      } else {
+        showToast(updated ? `『${lastOpenedBook.title}』에 대화 턴을 합쳤어요!` : `『${lastOpenedBook.title}』 책을 서재에 꽂았어요!`);
+      }
+      return;
+    }
+
     if (backupRestored) showToast('전체 서재 백업을 성공적으로 복원했어요!');
-    else if (added || updated) showToast(`새 책 ${added}권 추가${updated ? `, 기존 책 ${updated}권 업데이트` : ''} 완료!`);
+    else if (added || updated) showToast(`새 책 ${added}권 추가${updated ? `, 기존 책 ${updated}권 병합` : ''} 완료!`);
     renderMain();
   }
 
@@ -2716,19 +2660,18 @@
         if (isMobileViewport()) setSideCollapsed(true);
       }
     });
-    $('btnSideFolder').onclick = () => {
-      if (isMobileViewport()) setSideCollapsed(true);
-      if (!S.getFolderName() && state.folderStatus.state === 'needs-permission') handleReconnectFolder();
-      else if (!S.getFolderName()) handleConnectFolder();
-      else setNav('settings');
-    };
+    if ($('btnSideFolder') && CAN_PICK_DIR) {
+      $('btnSideFolder').onclick = () => {
+        if (isMobileViewport()) setSideCollapsed(true);
+        if (!S.getFolderName() && state.folderStatus.state === 'needs-permission') handleReconnectFolder();
+        else if (!S.getFolderName()) handleConnectFolder();
+        else setNav('settings');
+      };
+    }
     $('btnImportMain').onclick = () => {
       if (isMobileViewport()) setSideCollapsed(true);
       $('fileInput').click();
     };
-    if ($('btnQrSide')) {
-      $('btnQrSide').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
-    }
     if ($('btnInstallAppSide')) {
       $('btnInstallAppSide').onclick = triggerAppInstall;
     }
@@ -2739,9 +2682,6 @@
     window.addEventListener('appinstalled', () => {
       deferredInstallPrompt = null;
       syncInstallButtonsVisibility();
-    });
-    window.addEventListener('hashchange', () => {
-      checkUrlQrHash();
     });
     $('btnBackToLib').onclick = () => setNav('all');
 
@@ -2814,7 +2754,7 @@
       }
       if (e.key === 'Escape') {
         if ($('lightboxHost').innerHTML) { $('lightboxHost').innerHTML = ''; return; }
-        if ($('sheetHost').innerHTML) { closeActiveQrSession(); $('sheetHost').innerHTML = ''; return; }
+        if ($('sheetHost').innerHTML) { $('sheetHost').innerHTML = ''; return; }
         if ($('popoverHost').innerHTML) { closePopovers(); return; }
         if (state.readingBookId) { setNav('all'); return; }
       }
@@ -2863,11 +2803,20 @@
   }
 
   async function init() {
+    document.documentElement.classList.toggle('no-dir-picker', !CAN_PICK_DIR);
     const savedPrefs = await S.idb.getKv('readerPrefs');
-    if (savedPrefs) state.prefs = { ...DEFAULT_PREFS, ...savedPrefs };
+    if (savedPrefs) {
+      state.prefs = { ...DEFAULT_PREFS, ...savedPrefs };
+      if (!savedPrefs.prefsSchema || savedPrefs.prefsSchema < 2) {
+        state.prefs.userMode = 'card';
+        state.prefs.showTurnNo = true;
+        state.prefs.prefsSchema = 2;
+        await S.idb.setKv('readerPrefs', state.prefs);
+      }
+    }
     applyAppTheme();
 
-    state.folderStatus = await S.reconnectSavedFolder({ prompt: false });
+    state.folderStatus = CAN_PICK_DIR ? await S.reconnectSavedFolder({ prompt: false }) : { state: 'none', name: '' };
     await reloadDataFromIdb();
 
     // 이전 버전이 자동으로 넣어 두었던 샘플 예시 도서가 남아 있으면 자동 정리
@@ -2885,7 +2834,6 @@
     syncInstallButtonsVisibility();
     syncIosTabbar();
     renderMain();
-    checkUrlQrHash();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
       let refreshing = false;
@@ -2896,7 +2844,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-8').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-9').then(reg => reg.update()).catch(() => {});
     }
   }
 

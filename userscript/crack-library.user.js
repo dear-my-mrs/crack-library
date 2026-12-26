@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 라이브러리 연동
 // @namespace    https://github.com/dear-my-mrs/crack-library
-// @version      1.0.0
-// @description  크랙(crack.wrtn.ai) 채팅 내역을 macOS 웹소설 리더·다이어리 「크랙 라이브러리」 서재로 버튼 한 번에 보내요.
+// @version      1.1.0
+// @description  크랙(crack.wrtn.ai) 2,000턴+ 장편 채팅 내역도 1턴부터 빠짐없이 읽어 macOS 웹소설 리더·다이어리 「크랙 라이브러리」 서재로 보내거나 파일로 저장해요.
 // @author       dear-my-mrs
 // @match        https://crack.wrtn.ai/*
 // @downloadURL  https://raw.githubusercontent.com/dear-my-mrs/crack-library/main/userscript/crack-library.user.js
@@ -18,7 +18,7 @@
 
   const DEFAULT_LIBRARY_URL = 'https://dear-my-mrs.github.io/crack-library/';
   const API = 'https://crack-api.wrtn.ai/crack-gen';
-  const PAGE_LIMITS = [5000, 2000, 500, 200, 100];
+  const PAGE_LIMITS = [500, 200, 100];
   const ROW_MARK = 'data-crack-library';
 
   const getLibraryUrl = () => {
@@ -39,24 +39,41 @@
   const idTime = id => /^[0-9a-f]{24}$/i.test(id || '') ? new Date(parseInt(id.slice(0, 8), 16) * 1000).toISOString() : null;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  async function api(path, signal) {
-    const res = await fetch(API + path, {
-      headers: {
-        accept: 'application/json, text/plain, */*',
-        authorization: `Bearer ${readToken()}`,
-        platform: 'web',
-        'wrtn-locale': 'ko-KR',
-      },
-      signal,
+  function wait(ms, signal) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(resolve, ms);
+      signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
     });
-    if (!res.ok) {
-      throw new Error(res.status === 401 ? '로그인이 풀렸어요. 크랙을 새로고침한 뒤 다시 눌러 주세요.' : `크랙 서버 응답 오류 (HTTP ${res.status})`);
-    }
-    const body = await res.json();
-    return body && typeof body === 'object' && 'data' in body ? body.data : body;
   }
 
-  // 양방향 커서로 긴 채팅방도 빠르게 전체 조회
+  async function api(path, signal, quick = false) {
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(API + path, {
+        headers: {
+          accept: 'application/json, text/plain, */*',
+          authorization: `Bearer ${readToken()}`,
+          platform: 'web',
+          'wrtn-locale': 'ko-KR',
+        },
+        signal,
+      });
+      if (res.ok) {
+        const body = await res.json();
+        return body && typeof body === 'object' && 'data' in body ? body.data : body;
+      }
+      if (res.status === 401 && attempt < 1) { await wait(1200, signal); continue; }
+      if ((res.status === 429 || (res.status >= 500 && !quick)) && attempt < 5) {
+        const after = Number(res.headers.get('retry-after'));
+        await wait(after > 0 ? Math.min(after, 20) * 1000 : Math.min(8000, 700 * (2 ** attempt)), signal);
+        continue;
+      }
+      const err = new Error(res.status === 401 ? '로그인이 풀렸어요. 크랙을 새로고침한 뒤 다시 눌러 주세요.' : `크랙 서버 응답 오류 (HTTP ${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+  }
+
+  // 2,000턴+ 초장편 채팅방도 프롤로그·1턴까지 단 1개도 빠짐없이 안전하게 전체 조회
   async function fetchAllMessages(chatId, onProgress, signal) {
     const ends = [false, true].map(asc => ({ asc, list: [], cursor: null, cursors: new Set(), done: false }));
     const owner = new Map();
@@ -68,7 +85,7 @@
         got = await Promise.all(ends.map(e =>
           e.done || (e.asc && !pages)
             ? null
-            : api(`/v3/chats/${chatId}/messages?limit=${PAGE_LIMITS[sizeIdx]}${e.asc ? '&sortOrder=asc' : ''}${e.cursor ? `&cursor=${encodeURIComponent(e.cursor)}` : ''}`, signal)
+            : api(`/v3/chats/${chatId}/messages?limit=${PAGE_LIMITS[sizeIdx]}${e.asc ? '&sortOrder=asc' : ''}${e.cursor ? `&cursor=${encodeURIComponent(e.cursor)}` : ''}`, signal, sizeIdx < PAGE_LIMITS.length - 1)
         ));
       } catch (err) {
         if (signal?.aborted) throw err;
@@ -88,19 +105,27 @@
           else if (has !== i) met = true;
         }
         const next = data.nextCursor ? String(data.nextCursor) : '';
-        if (!data.hasNext || !next || !list.length || e.cursors.has(next)) { e.done = true; met = true; continue; }
+        if (!data.hasNext || !next || !list.length || e.cursors.has(next)) {
+          e.done = true;
+          // 최신순(ends[0])이 끝까지 다 읽었거나, 양쪽 모두 끝났을 때만 완료 처리 (오래된 순 커서만 멈춘 경우 최신순 커서가 끝까지 마저 읽음)
+          if (!e.asc || ends[0].done) met = true;
+          continue;
+        }
         e.cursors.add(next);
         e.cursor = next;
       }
-      onProgress?.(owner.size);
-      if (met) return ends[0].list.concat(ends[1].list.reverse());
+      onProgress?.(owner.size, pages);
+      if (met || (ends[0].done && ends[1].done)) {
+        return ends[0].list.concat(ends[1].list.reverse());
+      }
+      await wait(60, signal);
     }
   }
 
   async function fetchSummaries(chatId, signal) {
     const list = [];
     let cursor = '';
-    for (let page = 0; page < 80; page++) {
+    for (let page = 0; page < 120; page++) {
       try {
         const data = await api(`/v3/chats/${chatId}/summaries?limit=20&type=longTerm&orderBy=oldest&filter=all${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, signal);
         const items = Array.isArray(data?.summaries) ? data.summaries : [];
@@ -181,7 +206,7 @@
         chatId: route.chatId,
         userNote,
         savedAt: new Date().toISOString(),
-        app: 'Crack Library Bridge 1.0.0',
+        app: 'Crack Library Bridge 1.1.0',
       },
       memories,
       turns,
@@ -204,7 +229,7 @@
       <style>
         :host { all: initial; }
         .bg { position: fixed; inset: 0; z-index: 2147483640; background: rgba(0,0,0,.28); backdrop-filter: blur(2px); display: flex; align-items: flex-start; justify-content: center; padding-top: 64px; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Apple SD Gothic Neo", sans-serif; }
-        .win { width: 390px; max-width: calc(100vw - 28px); background: #f5f5f7; color: rgba(0,0,0,.88); border-radius: 12px; box-shadow: 0 22px 70px rgba(0,0,0,.32), 0 0 0 .5px rgba(0,0,0,.18); overflow: hidden; }
+        .win { width: 400px; max-width: calc(100vw - 28px); background: #f5f5f7; color: rgba(0,0,0,.88); border-radius: 12px; box-shadow: 0 22px 70px rgba(0,0,0,.32), 0 0 0 .5px rgba(0,0,0,.18); overflow: hidden; }
         @media (prefers-color-scheme: dark) {
           .win { background: #252528; color: rgba(255,255,255,.9); box-shadow: 0 22px 70px rgba(0,0,0,.65), 0 0 0 .5px rgba(255,255,255,.14); }
           .hd { border-color: rgba(255,255,255,.1) !important; background: rgba(38,38,42,.85) !important; }
@@ -219,7 +244,7 @@
         .bd { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
         .box { background: #fff; border: .5px solid rgba(0,0,0,.1); border-radius: 9px; padding: 11px 13px; }
         .sub { font-size: 12px; color: rgba(0,0,0,.56); }
-        .row { display: flex; gap: 8px; justify-content: flex-end; }
+        .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
         .btn { appearance: none; border: .5px solid rgba(0,0,0,.14); background: #fff; color: #111; border-radius: 7px; padding: 6px 13px; font: inherit; font-weight: 550; cursor: pointer; }
         .btn.pri { background: #007aff !important; color: #fff !important; border-color: transparent !important; }
         .btn:disabled { opacity: .45; cursor: default; }
@@ -233,11 +258,11 @@
           </div>
           <div class="bd">
             <div class="box">
-              <div style="font-weight:600;margin-bottom:3px">지금 채팅방을 웹소설 책으로 서재에 담을까요?</div>
-              <div class="sub" id="statusTxt">이미 서재에 있는 방이면 꾸며 둔 표지와 형광펜은 그대로 두고 새로 나눈 대화만 업데이트해요.</div>
+              <div style="font-weight:600;margin-bottom:4px">1턴부터 끝까지 전체 대화를 웹소설 책으로 담을까요?</div>
+              <div class="sub" id="statusTxt">2,000턴이 넘는 장편 방도 1턴부터 빠짐없이 읽어 와요. 이미 서재에 있는 방이면 꾸며 둔 표지와 형광펜은 그대로 두고 새 대화만 합쳐 드려요.</div>
             </div>
             <div class="row">
-              <button class="btn" id="btnJson">파일(.json)만 받기</button>
+              <button class="btn" id="btnJson">전체 파일(.json) 받기</button>
               <button class="btn pri" id="btnSend">서재 열어서 바로 읽기</button>
             </div>
           </div>
@@ -260,21 +285,25 @@
       ctrl = new AbortController();
       btnSend.disabled = true;
       btnJson.disabled = true;
-      statusEl.textContent = '채팅 내역을 불러오는 중이에요…';
+      statusEl.textContent = '1턴부터 최신 턴까지 채팅 내역을 모두 불러오는 중이에요…';
       const [chat, messages, memories] = await Promise.all([
         api(`/v3/chats/${route.chatId}`, ctrl.signal).catch(() => null),
-        fetchAllMessages(route.chatId, cnt => { statusEl.textContent = `메시지 ${cnt.toLocaleString('ko-KR')}개 읽는 중…`; }, ctrl.signal),
+        fetchAllMessages(route.chatId, (cnt, pages) => {
+          statusEl.textContent = `메시지 ${cnt.toLocaleString('ko-KR')}개 읽는 중… (${pages}페이지)`;
+        }, ctrl.signal),
         fetchSummaries(route.chatId, ctrl.signal),
       ]);
-      return buildBookPayload(route, chat, messages, memories);
+      const payload = buildBookPayload(route, chat, messages, memories);
+      const realTurns = payload.turns.filter(t => !t.prologue).length;
+      statusEl.textContent = `총 ${realTurns.toLocaleString('ko-KR')}턴 완료!`;
+      return payload;
     }
 
     btnSend.onclick = async () => {
-      // 팝업 차단을 피하기 위해 사용자 클릭 직후 탭을 먼저 엶
       const targetUrl = getLibraryUrl();
       const win = window.open(targetUrl, 'crack_library_window');
       if (!win) {
-        statusEl.textContent = '브라우저 팝업이 차단되었어요. 팝업 허용 후 다시 누르거나 [파일만 받기]를 써 주세요!';
+        statusEl.textContent = '브라우저 팝업이 차단되었어요. 팝업 허용 후 다시 누르거나 [전체 파일(.json) 받기]를 써 주세요!';
         return;
       }
 
@@ -286,7 +315,7 @@
 
       try {
         const payload = await collectPayload();
-        statusEl.textContent = '서재 화면과 연결하는 중…';
+        statusEl.textContent = '서재 화면으로 책을 넘기는 중…';
         for (let i = 0; i < 30 && !ready; i++) {
           try { win.postMessage({ type: 'CRACK_LIBRARY_PING' }, '*'); } catch {}
           await new Promise(r => setTimeout(r, 250));
@@ -307,11 +336,12 @@
     btnJson.onclick = async () => {
       try {
         const payload = await collectPayload();
+        const turnCnt = payload.turns.filter(t => !t.prologue).length;
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${String(payload.title || '크랙대화').replace(/[\\/:*?"<>|]/g, ' ').trim()}.json`;
+        a.download = `${String(payload.title || '크랙대화').replace(/[\\/:*?"<>|]/g, ' ').trim()}_전체${turnCnt}턴.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -335,7 +365,6 @@
     for (const panel of document.querySelectorAll('div.bg-background.border-l')) {
       if (panel.querySelector(`[${ROW_MARK}]`)) continue;
 
-      // crack-chat-plus 줄이 있으면 그 바로 아래, 없으면 채팅방 설정 마지막 줄 아래에 배치
       let anchor = panel.querySelector('[data-crack-transcript]');
       if (!anchor) {
         const heading = [...panel.querySelectorAll('span,p')].find(e => !e.children.length && e.textContent.trim() === '채팅방 설정');

@@ -11,9 +11,9 @@
   <title>크랙 라이브러리 — 웹소설 서재 · 다이어리</title>
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="manifest" href="manifest.webmanifest?v=20261226-8">
-  <link rel="stylesheet" href="mac.css?v=20261226-8">
-  <link rel="stylesheet" href="app.css?v=20261226-8">
+  <link rel="manifest" href="manifest.webmanifest?v=20261226-9">
+  <link rel="stylesheet" href="mac.css?v=20261226-9">
+  <link rel="stylesheet" href="app.css?v=20261226-9">
 </head>
 <body>
   <div class="app" id="app">
@@ -82,23 +82,17 @@
       </div>
 
       <div class="side-footer">
-        <button class="folder-pill" id="btnSideFolder" title="내 컴퓨터 폴더에 자동 저장해 캐시가 지워져도 영구 보관해요">
+        <button class="folder-pill pc-fs-only" id="btnSideFolder" title="내 컴퓨터 폴더에 자동 저장해 캐시가 지워져도 영구 보관해요">
           <span class="dot idle" id="folderDot"></span>
           <span class="fp-meta">
             <span class="fp-title" id="folderTitle">내 PC 폴더 연결하기</span>
             <span class="fp-sub" id="folderSub">브라우저에만 임시 저장 중</span>
           </span>
         </button>
-        <div style="display:flex;gap:6px">
-          <button class="btn" id="btnQrSide" style="flex:1;min-height:28px;font-weight:550" title="아이폰 · 안드로이드 · 태블릿과 QR로 즉시 전송">
-            <svg viewBox="0 0 16 16"><rect x="2" y="2" width="4.5" height="4.5" rx=".8"/><rect x="9.5" y="2" width="4.5" height="4.5" rx=".8"/><rect x="2" y="9.5" width="4.5" height="4.5" rx=".8"/><path d="M9.5 9.5h2v2h-2zM12 12h2v2h-2zM9.5 13h1.5M13 9.5v1.5"/></svg>
-            QR 전송
-          </button>
-          <button class="btn" id="btnInstallAppSide" style="flex:1;min-height:28px;font-weight:550" title="바탕화면 · 독(Dock)에 앱으로 설치">
-            <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.4"/><path d="M8 4.8v4.2M6.2 7.3L8 9.1l1.8-1.8M5.5 13.5h5"/></svg>
-            앱 설치
-          </button>
-        </div>
+        <button class="btn" id="btnInstallAppSide" style="width:100%;min-height:28px;font-weight:550" title="바탕화면 · 독(Dock)에 앱으로 설치">
+          <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.4"/><path d="M8 4.8v4.2M6.2 7.3L8 9.1l1.8-1.8M5.5 13.5h5"/></svg>
+          앱으로 설치
+        </button>
         <button class="btn primary" id="btnImportMain" style="width:100%;min-height:28px;font-weight:550">
           <svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.2h10"/></svg>
           채팅 로그 불러오기
@@ -173,11 +167,10 @@
   <div id="lightboxHost"></div>
   <div class="toast" id="toast" hidden></div>
 
-  <script src="lib/parser.js?v=20261226-8"></script>
-  <script src="lib/storage.js?v=20261226-8"></script>
-  <script src="lib/stickers.js?v=20261226-8"></script>
-  <script src="lib/standalone.js?v=20261226-8"></script>
-  <script src="lib/qr-sync.js?v=20261226-8"></script>
-  <script src="app.js?v=20261226-8"></script>
+  <script src="lib/parser.js?v=20261226-9"></script>
+  <script src="lib/storage.js?v=20261226-9"></script>
+  <script src="lib/stickers.js?v=20261226-9"></script>
+  <script src="lib/standalone.js?v=20261226-9"></script>
+  <script src="app.js?v=20261226-9"></script>
 </body>
 </html>
