@@ -776,7 +776,11 @@
       </header>
     `;
     const bodyHtml = buildChapterBodyHtml(book, curCh);
-    const chStickers = (book.stickers || []).filter(s => (s.chapter ?? 0) === state.chapterIdx);
+    const isPaged = state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1';
+    const chStickers = (book.stickers || []).filter(s =>
+      (s.chapter ?? 0) === state.chapterIdx &&
+      (!isPaged || s.page == null || s.page === state.pagedIndex)
+    );
 
     if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
       const colClass = state.prefs.layout === 'paged2' ? 'two-col' : 'one-col';
@@ -841,7 +845,7 @@
     bindReaderInteractions(book, chapters);
   }
 
-  function updatePagedMetrics() {
+  function updatePagedMetrics(chapters, { animate = false } = {}) {
     const vp = $('pagedViewport');
     const cols = $('pagedCols');
     const spread = $('stickerCanvasHost');
@@ -862,6 +866,7 @@
     const evenVw = wantTwo ? (vw - (vw % 2)) : vw;
     const colW = wantTwo ? Math.max(140, (evenVw - gap) / 2) : Math.max(140, evenVw);
 
+    cols.style.transition = animate ? 'transform .22s cubic-bezier(.22, .85, .28, 1)' : 'none';
     cols.style.width = `${evenVw}px`;
     cols.style.height = `${vh}px`;
     cols.style.maxWidth = 'none';
@@ -883,6 +888,19 @@
     if ($('pgCounter')) $('pgCounter').textContent = `${state.pagedIndex + 1} / ${total}쪽`;
   }
 
+  function refreshPagedStickers() {
+    const book = state.books.find(b => b.id === state.readingBookId);
+    const layer = $('readerStickerLayer');
+    const host = $('stickerCanvasHost');
+    if (!book || !layer || !host) return;
+    const chStickers = (book.stickers || []).filter(s =>
+      (s.chapter ?? 0) === state.chapterIdx &&
+      (s.page == null || s.page === state.pagedIndex)
+    );
+    layer.innerHTML = renderPlacedStickersHtml(chStickers);
+    bindStickerLayer(layer, host, book.stickers, async () => { await S.saveBook(book); });
+  }
+
   function turnPage(delta, chapters) {
     const next = state.pagedIndex + delta;
     if (next < 0) {
@@ -902,7 +920,8 @@
       return;
     }
     state.pagedIndex = next;
-    updatePagedMetrics(chapters);
+    updatePagedMetrics(chapters, { animate: true });
+    refreshPagedStickers();
   }
 
   function jumpToTurnInBook(book, chapters, targetTurnNo) {
@@ -1252,6 +1271,10 @@
     const p = state.prefs;
     $('popoverHost').innerHTML = `
       <div class="aa-popover" id="aaPop">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 0 8px;border-bottom:.5px solid var(--sep);margin-bottom:2px">
+          <strong style="font-size:13px">글자 · 책장 조판 설정</strong>
+          <button type="button" class="btn small" id="aaCloseBtn">완료</button>
+        </div>
         <div class="aa-row">
           <span class="small sub">보기 방식</span>
           <div class="seg" id="aaLayout">
@@ -1342,6 +1365,7 @@
 
     const pop = $('aaPop');
     pop.onclick = e => e.stopPropagation();
+    $('aaCloseBtn').onclick = () => closePopovers();
     const apply = async () => { await savePrefs(); renderReader(); paintAaPopover(); };
 
     $('aaLayout').onclick = e => { const v = e.target.dataset?.v; if (v) { p.layout = v; state.pagedIndex = 0; apply(); } };
@@ -1545,7 +1569,7 @@
 
     const tray = $('stTray');
     tray.onclick = e => e.stopPropagation();
-    $('btnCloseTray').onclick = () => { state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; };
+    $('btnCloseTray').onclick = () => closePopovers();
     $('btnAddCustomSticker').onclick = () => $('stickerUploadInput').click();
     $('stCatSeg').onclick = e => { const c = e.target.dataset?.c; if (c) { state.stickerCat = c; paintStickerTray(); } };
 
@@ -1606,6 +1630,9 @@
       const book = state.books.find(b => b.id === state.readingBookId);
       if (!book) return;
       newSt.chapter = state.chapterIdx;
+      if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
+        newSt.page = state.pagedIndex;
+      }
       if (!book.stickers) book.stickers = [];
       book.stickers.push(newSt);
       await S.saveBook(book);
@@ -2639,6 +2666,8 @@
     state.aaOpen = false;
     state.stickerTrayOpen = false;
     $('popoverHost').innerHTML = '';
+    $('btnRdAa')?.classList.remove('on');
+    $('btnRdSticker')?.classList.remove('on');
   }
 
   function isMobileViewport() {
@@ -2844,7 +2873,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-9').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-10').then(reg => reg.update()).catch(() => {});
     }
   }
 

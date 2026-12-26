@@ -712,7 +712,6 @@
   width: 100%;
   column-fill: auto;
   will-change: transform;
-  transition: transform .22s cubic-bezier(.22, .85, .28, 1);
 }
 .paged-columns .novel-chapter-hd {
   padding: 6px 0 20px;
@@ -728,10 +727,13 @@
   max-width: 100% !important;
 }
 .paged-columns .nv-hud,
-.paged-columns .nv-user-card,
 .paged-columns .turn-divider,
 .paged-columns .nv-partial-banner {
   break-inside: avoid;
+}
+.paged-columns .nv-user-head {
+  break-inside: avoid;
+  break-after: avoid;
 }
 .paged-columns .nv-p[data-hl] {
   margin-left: 0;
@@ -754,9 +756,12 @@
   position: absolute;
   top: 0;
   bottom: 46px;
-  width: 9%;
+  width: 44px;
   z-index: 4;
   cursor: pointer;
+}
+.page-nav-zone:hover {
+  background: color-mix(in srgb, var(--paper-ink) 2.5%, transparent);
 }
 .page-nav-zone.prev { left: 0; }
 .page-nav-zone.next { right: 0; }
@@ -1666,7 +1671,7 @@
     min-height: 28px;
   }
   .page-nav-zone {
-    width: 14%;
+    width: 18px;
     bottom: 42px;
   }
   .toc-tool-row .seg button {
