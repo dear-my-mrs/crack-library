@@ -6,8 +6,27 @@
   const S = window.CrackStorage;
   const K = window.CrackStickers;
   const X = window.CrackStandalone;
+  const Q = window.CrackQrSync;
   const $ = id => document.getElementById(id);
   const esc = P.escHtml;
+
+  let deferredInstallPrompt = null;
+  let activeQrSession = null;
+
+  function isRunningStandalone() {
+    return Boolean(
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.matchMedia?.('(display-mode: window-controls-overlay)').matches ||
+      window.navigator?.standalone
+    );
+  }
+
+  function closeActiveQrSession() {
+    if (activeQrSession) {
+      try { activeQrSession.close(); } catch (_) {}
+      activeQrSession = null;
+    }
+  }
 
   const DEFAULT_PREFS = {
     appTheme: 'auto', // auto | light | dark
@@ -297,8 +316,10 @@
         <button data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
         <button data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
       </div>
+      <button class="btn ios-only" id="btnTbQrIos" title="아이폰 · 안드로이드 · PC QR 무선 전송">QR</button>
       <button class="btn primary ios-only" id="btnTbImportIos">+ 추가</button>
-      <button class="btn mac-only" id="btnTbImport">파일 추가</button>
+      <button class="btn mac-only" id="btnTbQr" title="아이폰 · 안드로이드 · 태블릿과 QR로 책 주고받기">QR 전송</button>
+      <button class="btn primary mac-only" id="btnTbImport">파일 추가</button>
     `;
 
     $('libSearchInp').oninput = e => { state.searchQuery = e.target.value; paintBooksList(); };
@@ -307,6 +328,8 @@
       const v = e.target.dataset?.v; if (!v) return;
       state.prefs.libView = v; savePrefs(); renderLibraryView();
     };
+    $('btnTbQr').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
+    $('btnTbQrIos').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbImport').onclick = () => $('fileInput').click();
     $('btnTbImportIos').onclick = () => $('fileInput').click();
 
@@ -380,11 +403,12 @@
             <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 3.5h8.5a3 3 0 0 1 3 3v10H6.5a2.5 2.5 0 0 0-2.5 2.5V3.5z"/><path d="M4 15.5h11.5"/></svg>
           </div>
           <h3>${q ? '검색 결과가 없어요' : '아직 서재에 꽂힌 책이 없어요'}</h3>
-          <p>${q ? '다른 검색어로 찾아보시겠어요?' : '크랙 채팅 편의 기능 등에서 다운로드한 파일(TXT · JSON · MD · HTML · EPUB)을 화면에 끌어다 놓거나, 크랙 연동 유저스크립트로 지금 채팅방을 바로 보내 보세요!'}</p>
+          <p>${q ? '다른 검색어로 찾아보시겠어요?' : '크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB)을 화면에 끌어다 놓거나, 다른 기기(PC · 아이폰 · 안드로이드)의 서재에서 QR 코드로 3초 만에 받아 보세요!'}</p>
           ${q ? '' : `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="btn primary big" id="btnEmptyImport">채팅 파일 불러오기</button>
-              <button class="btn big" id="btnEmptyFolder">내 PC 폴더 연결</button>
+              <button class="btn big" id="btnEmptyQr">QR · 코드로 기기에서 받기</button>
+              <button class="btn big mac-only" id="btnEmptyFolder">내 PC 폴더 연결</button>
             </div>
           `}
         </div>
@@ -421,6 +445,7 @@
                   <td style="text-align:right">
                     <button class="btn act-read">읽기</button>
                     <button class="btn act-cover">표지</button>
+                    <button class="btn act-qr">QR</button>
                     <button class="btn act-html">소장본</button>
                     <button class="btn danger act-del">삭제</button>
                   </td>
@@ -473,6 +498,7 @@
       if (!book) return;
       card.querySelectorAll('.act-read').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openBookReader(bid); }));
       card.querySelectorAll('.act-cover').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openCoverStudio(book); }));
+      card.querySelectorAll('.act-qr').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openQrSyncSheet({ mode: 'send', singleBook: book }); }));
       card.querySelectorAll('.act-html').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openStandaloneExportSheet(book); }));
       card.querySelectorAll('.act-fav').forEach(el => el.addEventListener('click', async e => {
         e.stopPropagation();
@@ -488,6 +514,7 @@
   function bindBannerAndEmpty() {
     if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
     if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
+    if ($('btnEmptyQr')) $('btnEmptyQr').onclick = () => openQrSyncSheet({ mode: 'receive' });
     if ($('btnEmptyFolder')) $('btnEmptyFolder').onclick = handleConnectFolder;
     if ($('iosLibSearchInp')) {
       $('iosLibSearchInp').oninput = e => {
@@ -568,8 +595,9 @@
         <span class="mac-only">조판</span>
       </button>
       <button class="tbtn mac-only" id="btnRdCover" title="표지 꾸미기">표지</button>
+      <button class="tbtn mac-only" id="btnRdQr" title="아이폰 · 안드로이드 · 태블릿으로 이 책 QR 전송">QR 전송</button>
       <button class="btn soft mac-only" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
-      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · 소장본 · 관리" style="font-weight:700;font-size:16px">⋯</button>
+      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · QR 전송 · 소장본" style="font-weight:700;font-size:16px">⋯</button>
     `;
 
     $('btnRdDrawer').onclick = e => { e.stopPropagation(); state.aaOpen = false; state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; state.drawerOpen = !state.drawerOpen; renderReader(); };
@@ -578,6 +606,7 @@
     $('btnRdSticker').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleStickerTray('reader'); renderReader(); };
     $('btnRdAa').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleAaPopover(); renderReader(); };
     $('btnRdCover').onclick = () => openCoverStudio(book);
+    $('btnRdQr').onclick = () => openQrSyncSheet({ mode: 'send', singleBook: book });
     $('btnRdExportHtml').onclick = () => openStandaloneExportSheet(book);
     $('btnRdMoreIos').onclick = () => openIosReaderMenuSheet(book, chapters);
 
@@ -1945,8 +1974,11 @@
               <div class="group-row" id="iosActCover" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">표지 · 띠지 꾸미기</div>
               </div>
+              <div class="group-row" id="iosActQr" style="cursor:pointer">
+                <div class="grow" style="font-weight:550;color:var(--accent)">QR로 다른 기기(아이폰 · 안드로이드 · PC)에 보내기</div>
+              </div>
               <div class="group-row" id="iosActHtml" style="cursor:pointer">
-                <div class="grow" style="font-weight:550;color:var(--accent)">단독 소장본 (.html) 파일로 저장</div>
+                <div class="grow" style="font-weight:550">단독 소장본 (.html) 파일로 저장</div>
               </div>
               <div class="group-row" id="iosActManage" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">삽화 오프라인 보관 · 도서 관리</div>
@@ -1961,6 +1993,7 @@
     $('iosRdSearch').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
     $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); host.innerHTML = ''; renderReader(); };
     $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
+    $('iosActQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('iosActManage').onclick = () => { host.innerHTML = ''; openBookDetailSheet(book); };
   }
@@ -1976,6 +2009,13 @@
             <div class="group">
               <div class="group-row">
                 <div class="grow">
+                  <div style="font-weight:550">QR로 폰 · 태블릿 · PC에 바로 보내기</div>
+                  <div class="small sub">아이폰 · 안드로이드 카메라로 QR만 비추면 표지·형광펜·스티커까지 3초 만에 옮겨져요</div>
+                </div>
+                <button class="btn primary" id="dtOpenQr">QR 보내기</button>
+              </div>
+              <div class="group-row">
+                <div class="grow">
                   <div style="font-weight:550">표지 · 도서 정보 꾸미기</div>
                   <div class="small sub">표지 레이아웃·색상·띠지 문구·삽화 표지를 바꿔요</div>
                 </div>
@@ -1986,7 +2026,7 @@
                   <div style="font-weight:550">단독 소장본 (.html) 파일로 내보내기</div>
                   <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요</div>
                 </div>
-                <button class="btn primary" id="dtOpenHtml">소장본 .html</button>
+                <button class="btn" id="dtOpenHtml">소장본 .html</button>
               </div>
               <div class="group-row">
                 <div class="grow">
@@ -2016,6 +2056,7 @@
       </div>
     `;
     $('dtBackdrop').onclick = $('dtClose').onclick = () => { host.innerHTML = ''; };
+    $('dtOpenQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('dtOpenCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('dtOpenHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
     $('dtArchiveImgs').onclick = async () => {
@@ -2076,6 +2117,389 @@
     };
   }
 
+  // ---------- 6.5 QR 코드 & 6자리 코드 실시간 무선 전송 + 원클릭 앱 설치 ----------
+  function syncInstallButtonsVisibility() {
+    const sideBtn = $('btnInstallAppSide');
+    if (sideBtn) sideBtn.hidden = isRunningStandalone();
+  }
+
+  async function triggerAppInstall() {
+    if (isRunningStandalone()) {
+      showToast('이미 독립 앱으로 설치되어 실행 중이에요!');
+      return;
+    }
+    if (deferredInstallPrompt) {
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice?.outcome === 'accepted') {
+          deferredInstallPrompt = null;
+          showToast('크랙 라이브러리를 앱으로 설치했어요!');
+        }
+        return;
+      } catch (_) {}
+    }
+    openInstallGuideSheet();
+  }
+
+  function openInstallGuideSheet() {
+    const host = $('sheetHost');
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isIosChrome = isIOS && /CriOS/i.test(ua);
+
+    host.innerHTML = `
+      <div class="sheet-backdrop" id="instBackdrop">
+        <div class="sheet" style="max-width:480px" onclick="event.stopPropagation()">
+          <div class="sheet-hd"><h3>바탕화면 · 홈 화면에 앱으로 설치하기</h3></div>
+          <div class="sheet-bd" style="display:flex;flex-direction:column;gap:12px">
+            <div class="group">
+              <div class="group-row" style="${!isIOS && !isAndroid ? 'background:color-mix(in srgb,var(--accent) 8%,transparent)' : ''}">
+                <div class="grow">
+                  <div style="font-weight:620">💻 PC 크롬 · 엣지 · 웨일 ${!isIOS && !isAndroid ? '(현재 기기)' : ''}</div>
+                  <div class="small sub" style="margin-top:3px">브라우저 오른쪽 맨 위 <b>⋮ 메뉴 → [전송, 공유, 저장] → [페이지 앱으로 설치...]</b>를 누르면 바탕화면·독(Dock)에 진짜 앱으로 깔려요.<br><span style="opacity:.85">※ 시크릿 창에서는 크롬 정책상 설치 버튼이 숨겨지며, 이미 설치된 경우 주소창에 [앱에서 열기] 아이콘이 떠요!</span></div>
+                </div>
+              </div>
+              <div class="group-row" style="${isIOS ? 'background:color-mix(in srgb,var(--accent) 8%,transparent)' : ''}">
+                <div class="grow">
+                  <div style="font-weight:620">📱 아이폰 · 아이패드 ${isIosChrome ? '(크롬 사용 중)' : isIOS ? '(사파리 사용 중)' : '(사파리 · 크롬)'}</div>
+                  <div class="small sub" style="margin-top:3px">
+                    • <b>아이폰 크롬</b>: 주소창 오른쪽 <b>공유(↑) 아이콘 → [더보기(⋯)] → [홈 화면에 추가]</b><br>
+                    • <b>아이폰 사파리</b>: 화면 아래쪽 <b>공유(↑) 아이콘 → [홈 화면에 추가]</b>
+                  </div>
+                </div>
+              </div>
+              <div class="group-row" style="${isAndroid ? 'background:color-mix(in srgb,var(--accent) 8%,transparent)' : ''}">
+                <div class="grow">
+                  <div style="font-weight:620">🤖 안드로이드 (크롬 · 삼성 인터넷)</div>
+                  <div class="small sub" style="margin-top:3px">오른쪽 위 <b>⋮ 메뉴 → [홈 화면에 추가] → [설치]</b>(삼성 인터넷은 하단 <b>≡ → 현재 페이지 추가 → 홈 화면</b>)를 누르면 앱처럼 설치돼요.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-ft"><button class="btn primary" id="instClose" style="min-width:96px">확인</button></div>
+        </div>
+      </div>
+    `;
+    $('instBackdrop').onclick = $('instClose').onclick = () => { host.innerHTML = ''; };
+  }
+
+  function fmtByteSize(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function applyIncomingQrPayload(payload) {
+    let added = 0, updated = 0, diaryCnt = 0, stCnt = 0;
+    let firstBookId = null;
+
+    if (Array.isArray(payload?.stickers)) {
+      for (const st of payload.stickers) {
+        if (st && st.id) { await S.idb.put('stickers', st); stCnt++; }
+      }
+    }
+    if (Array.isArray(payload?.diary)) {
+      for (const d of payload.diary) {
+        if (d && d.date) { await S.saveDiaryEntry(d); diaryCnt++; }
+      }
+    }
+    const books = payload?.kind === 'single-book' && payload.book
+      ? [payload.book]
+      : (Array.isArray(payload?.books) ? payload.books : []);
+
+    for (const b of books) {
+      if (!b || !Array.isArray(b.turns)) continue;
+      const r = await upsertImportedBook(b);
+      if (!firstBookId) firstBookId = r.book.id;
+      if (r.updated) updated++; else added++;
+    }
+    await reloadDataFromIdb();
+    return { added, updated, totalBooks: added + updated, diaryCnt, stCnt, firstBookId };
+  }
+
+  function openQrSyncSheet({ mode = 'send', singleBook = null, autoCode = '' } = {}) {
+    closeActiveQrSession();
+    const host = $('sheetHost');
+    let curTab = autoCode ? 'receive' : (mode === 'receive' ? 'receive' : 'send');
+    let sendScope = singleBook ? ('book:' + singleBook.id) : 'all';
+
+    const inApp = Q.detectInAppBrowser();
+
+    function closeSheet() {
+      closeActiveQrSession();
+      host.innerHTML = '';
+    }
+
+    function paint() {
+      closeActiveQrSession();
+      const hasBooks = state.books.length > 0;
+      const hasAnyData = hasBooks || state.diaryMap.size > 0 || state.customStickers.length > 0;
+
+      const inAppHtml = inApp.isInApp ? `
+        <div class="qr-inapp-warn">
+          <b>⚠️ 인앱 브라우저(${esc(inApp.appName)})로 열렸어요!</b><br>
+          카톡·인스타 내장 창에서 받으면 앱을 닫았을 때 서재가 초기화될 수 있어요.
+          ${inApp.isAndroid
+            ? `<div style="margin-top:7px"><button type="button" class="btn primary" id="btnQrOpenChrome">크롬 브라우저로 열어서 안전하게 받기</button></div>`
+            : `<br>아이폰 <b>기본 카메라 앱</b>으로 QR을 찍거나 오른쪽 아래 <b>[⋯ → Safari로 열기]</b>를 추천해요!`}
+        </div>
+      ` : '';
+
+      let bodyInner = '';
+      if (curTab === 'send') {
+        if (!hasAnyData) {
+          bodyInner = `
+            <div class="qr-box-wrap" style="padding:28px 16px">
+              <div style="font-weight:620">아직 보낼 책이나 일기가 없어요</div>
+              <div class="small sub">먼저 이 기기에 채팅 로그를 불러오거나, 상단에서 <b>[받기 (코드 입력)]</b> 탭을 눌러 다른 기기에서 받아 보세요!</div>
+              <button type="button" class="btn primary" id="qrSwitchToRecv">다른 기기에서 받기로 전환</button>
+            </div>
+          `;
+        } else {
+          bodyInner = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span class="small sub" style="font-weight:550">보낼 범위</span>
+              <select class="inp" id="qrScopeSel" style="flex:1;min-width:190px">
+                <option value="all" ${sendScope === 'all' ? 'selected' : ''}>전체 서재 통째로 (책 ${state.books.length}권 · 일기 ${state.diaryMap.size}개 · 내 스티커)</option>
+                ${state.books.map(b => `<option value="book:${esc(b.id)}" ${sendScope === 'book:' + b.id ? 'selected' : ''}>이 책 1권만 — 『${esc(b.title)}』</option>`).join('')}
+              </select>
+            </div>
+            <div class="qr-box-wrap">
+              <div class="qr-svg-card" id="qrSvgMount">
+                <span class="small sub">QR 준비 중…</span>
+              </div>
+              <div class="qr-code-pill">
+                <span class="small sub">6자리 코드</span>
+                <span class="qr-code-num" id="qrCodeLabel">--- - ---</span>
+                <button type="button" class="btn" id="qrCopyLinkBtn" style="padding:2px 8px;font-size:11.5px">링크 복사</button>
+              </div>
+              <div style="width:100%;max-width:340px;display:flex;flex-direction:column;gap:6px">
+                <div class="qr-prog-track" id="qrSendProgWrap" hidden><div class="qr-prog-bar" id="qrSendProgBar" style="width:0%"></div></div>
+                <div class="small" id="qrSendStatus" style="font-weight:550;color:var(--label)">연결 채널을 여는 중…</div>
+                <div class="small sub" id="qrSendMeta">아이폰 · 안드로이드 · 태블릿 기본 카메라로 QR을 비추면 바로 서재에 꽂혀요!</div>
+              </div>
+            </div>
+            <div class="small sub" style="text-align:center;line-height:1.5">
+              전송이 끝날 때까지 이 창을 켜 두세요 · AES-256 종단간 암호화 (서버에 대화 저장 0바이트)
+            </div>
+          `;
+        }
+      } else {
+        bodyInner = `
+          ${inAppHtml}
+          <div class="qr-box-wrap" style="padding:22px 16px">
+            <div style="font-weight:620;font-size:14.5px">보내는 기기 화면의 6자리 숫자 코드</div>
+            <div class="small sub">아이폰 · 안드로이드는 기본 카메라로 QR을 바로 찍어도 되고, 아래에 6자리 숫자를 직접 쳐도 똑같이 받아져요!</div>
+            <input id="qrPinInp" class="inp qr-pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="000 - 000" value="${esc(autoCode ? Q.formatSixDigitCode(autoCode) : '')}">
+            <div style="display:flex;gap:8px;width:100%;max-width:240px">
+              <button type="button" class="btn primary" id="qrStartRecvBtn" style="width:100%;min-height:36px;font-weight:600">연결해서 바로 받기</button>
+            </div>
+            <div style="width:100%;max-width:340px;display:flex;flex-direction:column;gap:6px;margin-top:4px">
+              <div class="qr-prog-track" id="qrRecvProgWrap" hidden><div class="qr-prog-bar" id="qrRecvProgBar" style="width:0%"></div></div>
+              <div class="small" id="qrRecvStatus" style="font-weight:550;color:var(--label-2)"></div>
+            </div>
+          </div>
+        `;
+      }
+
+      host.innerHTML = `
+        <div class="sheet-backdrop" id="qrBackdrop">
+          <div class="sheet" style="max-width:480px" onclick="event.stopPropagation()">
+            <div class="sheet-hd" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <h3>📲 QR 무선 전송 <span class="small sub" style="font-weight:450">아이폰 · 안드로이드 · PC</span></h3>
+              <div class="seg" id="qrTabSeg">
+                <button type="button" data-qtab="send" class="${curTab === 'send' ? 'on' : ''}">보내기 (QR)</button>
+                <button type="button" data-qtab="receive" class="${curTab === 'receive' ? 'on' : ''}">받기 (코드)</button>
+              </div>
+            </div>
+            <div class="sheet-bd" style="display:flex;flex-direction:column;gap:12px">
+              ${bodyInner}
+            </div>
+            <div class="sheet-ft">
+              ${curTab === 'send' && hasAnyData ? `<button type="button" class="btn" id="qrRefreshBtn">새 QR 발급</button>` : ''}
+              <button type="button" class="btn primary" id="qrCloseBtn" style="min-width:88px">닫기</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      $('qrBackdrop').onclick = $('qrCloseBtn').onclick = closeSheet;
+      $('qrTabSeg').onclick = e => {
+        const t = e.target.dataset?.qtab;
+        if (t && t !== curTab) { curTab = t; autoCode = ''; paint(); }
+      };
+      if ($('qrSwitchToRecv')) $('qrSwitchToRecv').onclick = () => { curTab = 'receive'; paint(); };
+      if ($('qrRefreshBtn')) $('qrRefreshBtn').onclick = () => paint();
+      if ($('qrScopeSel')) $('qrScopeSel').onchange = e => { sendScope = e.target.value; paint(); };
+      if ($('btnQrOpenChrome')) {
+        $('btnQrOpenChrome').onclick = () => {
+          const targetUrl = autoCode ? `${location.origin}${location.pathname}#qr=${String(autoCode).replace(/\D/g, '')}` : location.href;
+          Q.openExternalChromeOnAndroid(targetUrl);
+        };
+      }
+
+      if (curTab === 'send' && hasAnyData) {
+        bootSender();
+      } else if (curTab === 'receive') {
+        const inp = $('qrPinInp');
+        const btn = $('qrStartRecvBtn');
+        inp.oninput = () => {
+          const digits = inp.value.replace(/\D/g, '').slice(0, 6);
+          inp.value = digits.length > 3 ? `${digits.slice(0, 3)} - ${digits.slice(3)}` : digits;
+        };
+        inp.onkeydown = e => { if (e.key === 'Enter') btn.click(); };
+        btn.onclick = () => bootReceiver(inp.value);
+        if (autoCode && String(autoCode).replace(/\D/g, '').length === 6) {
+          bootReceiver(autoCode);
+        }
+      }
+    }
+
+    async function bootSender() {
+      let payloadObj = null;
+      let summary = null;
+      if (sendScope.startsWith('book:')) {
+        const bid = sendScope.slice(5);
+        const b = state.books.find(x => x.id === bid) || state.books[0];
+        const usedCustomIds = new Set((b.stickers || []).map(s => s.stickerId));
+        const relatedStickers = state.customStickers.filter(cs => usedCustomIds.has(cs.id));
+        payloadObj = { kind: 'single-book', book: b, stickers: relatedStickers };
+        summary = { kind: 'single-book', title: b.title, bookCount: 1, diaryCount: 0 };
+      } else {
+        payloadObj = {
+          kind: 'full-library',
+          books: state.books,
+          diary: [...state.diaryMap.values()],
+          stickers: state.customStickers,
+        };
+        summary = {
+          kind: 'full-library',
+          title: `전체 서재 (${state.books.length}권)`,
+          bookCount: state.books.length,
+          diaryCount: state.diaryMap.size,
+        };
+      }
+
+      try {
+        const sess = await Q.startSenderSession({
+          payloadObj,
+          summary,
+          onState: st => {
+            const stEl = $('qrSendStatus');
+            const barWrap = $('qrSendProgWrap');
+            const bar = $('qrSendProgBar');
+            if (!stEl) return;
+            if (st.phase === 'connecting') {
+              stEl.textContent = '전송 채널 연결 중…';
+            } else if (st.phase === 'waiting') {
+              stEl.textContent = '📱 카메라로 QR을 비추거나 6자리 코드를 입력해 주세요';
+            } else if (st.phase === 'preparing' || st.phase === 'sending') {
+              if (barWrap) barWrap.hidden = false;
+              if (bar) { bar.classList.remove('ok'); bar.style.width = `${st.progress || 5}%`; }
+              stEl.textContent = `⚡ 받는 기기와 연결됨! 암호화 전송 중… (${st.progress || 0}%)`;
+            } else if (st.phase === 'done') {
+              if (barWrap) barWrap.hidden = false;
+              if (bar) { bar.classList.add('ok'); bar.style.width = '100%'; }
+              stEl.textContent = '✓ 전송 완료! 받는 기기 서재에 안전하게 저장되었어요.';
+              showToast('QR 무선 전송이 완료되었어요!');
+            } else if (st.phase === 'expired' || st.phase === 'error') {
+              stEl.textContent = '⚠️ ' + (st.message || '연결 오류');
+            }
+          },
+        });
+        activeQrSession = sess;
+        if ($('qrSvgMount')) $('qrSvgMount').innerHTML = sess.qrSvg;
+        if ($('qrCodeLabel')) $('qrCodeLabel').textContent = sess.formattedCode;
+        if ($('qrSendMeta')) {
+          $('qrSendMeta').textContent = `${summary.kind === 'single-book' ? `『${summary.title}』 1권` : `책 ${summary.bookCount}권 · 일기 ${summary.diaryCount}개`} (${fmtByteSize(sess.rawBytesLength)}) · 아이폰 · 안드로이드 모두 호환`;
+        }
+        if ($('qrCopyLinkBtn')) {
+          $('qrCopyLinkBtn').onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(sess.qrUrl);
+              showToast('바로 받기 링크를 복사했어요! 받는 기기 브라우저에서 열면 바로 받아져요.');
+            } catch (_) {
+              showToast('코드: ' + sess.formattedCode);
+            }
+          };
+        }
+      } catch (err) {
+        if ($('qrSendStatus')) $('qrSendStatus').textContent = '오류: ' + err.message;
+      }
+    }
+
+    async function bootReceiver(rawPin) {
+      const digits = String(rawPin || '').replace(/\D/g, '');
+      const stEl = $('qrRecvStatus');
+      const barWrap = $('qrRecvProgWrap');
+      const bar = $('qrRecvProgBar');
+      const btn = $('qrStartRecvBtn');
+      if (digits.length !== 6) {
+        if (stEl) stEl.textContent = '6자리 숫자 코드를 모두 입력해 주세요!';
+        return;
+      }
+      closeActiveQrSession();
+      if (btn) btn.disabled = true;
+      if (barWrap) barWrap.hidden = false;
+      if (bar) { bar.classList.remove('ok'); bar.style.width = '4%'; }
+
+      let importRes = null;
+      try {
+        activeQrSession = await Q.startReceiverSession({
+          code: digits,
+          onPayload: async payload => {
+            importRes = await applyIncomingQrPayload(payload);
+          },
+          onState: st => {
+            if (!stEl) return;
+            if (st.phase === 'connecting' || st.phase === 'handshaking') {
+              stEl.textContent = `보내는 기기(${st.code})와 암호화 연결 중…`;
+            } else if (st.phase === 'receiving') {
+              if (bar) bar.style.width = `${st.progress || 8}%`;
+              const label = st.summary?.title ? `『${st.summary.title}』` : '서재 데이터';
+              stEl.textContent = `📥 ${label} 받는 중… (${st.progress || 0}%)`;
+            } else if (st.phase === 'done') {
+              if (bar) { bar.classList.add('ok'); bar.style.width = '100%'; }
+              stEl.textContent = '✓ 서재에 모두 저장했어요!';
+              setTimeout(() => {
+                closeSheet();
+                if (importRes?.totalBooks === 1 && importRes.firstBookId && !importRes.diaryCnt) {
+                  openBookReader(importRes.firstBookId);
+                  showToast('QR로 받은 책을 서재에 꽂고 바로 펼쳤어요!');
+                } else {
+                  setNav('all');
+                  showToast(`QR 전송 완료! (책 ${importRes?.totalBooks || 0}권${importRes?.diaryCnt ? ` · 일기 ${importRes.diaryCnt}개` : ''})`);
+                }
+              }, 550);
+            } else if (st.phase === 'error') {
+              if (btn) btn.disabled = false;
+              stEl.textContent = '⚠️ ' + (st.message || '받기 실패');
+            }
+          },
+        });
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        if (stEl) stEl.textContent = '⚠️ ' + err.message;
+      }
+    }
+
+    paint();
+  }
+
+  function checkUrlQrHash() {
+    const h = location.hash || '';
+    const m = h.match(/(?:^|[#&])qr=(\d{6})\b/);
+    if (!m) return false;
+    const code = m[1];
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+    } catch (_) {}
+    openQrSyncSheet({ mode: 'receive', autoCode: code });
+    return true;
+  }
+
   // ---------- 7. 소장 · 연동 설정 화면 ----------
   function renderSettingsView() {
     $('tbHeading').textContent = '소장 · 연동 설정';
@@ -2124,12 +2548,16 @@
         </div>
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">3. PC ↔ 폰 · 아이패드에서 이어서 보기 (전체 백업 · 복원)</div>
+          <div style="font-weight:650;margin:0 2px 8px">3. PC ↔ 아이폰 · 안드로이드 · 태블릿 QR 무선 전송 & 백업</div>
           <div class="group">
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">컴퓨터에서 받은 로그/책을 폰에서 보는 법</div>
-                <div class="small sub">① 책 한 권만 보낼 때: 책의 <b>[소장본 .html]</b>(또는 원본 로그 파일)을 카톡 나에게 보내기·에어드롭·클라우드로 폰에 보낸 뒤, 폰에서 이 사이트를 열고 <b>[파일 추가]</b>로 골라 주세요(소장본 .html은 파일만 바로 열어도 읽혀요!).<br>② 서재 통째로 옮길 때: 아래 <b>[전체 백업 ZIP 받기]</b> 파일을 폰으로 보내서 <b>[백업 불러오기]</b>로 넣으면 표지·형광펜·다이어리까지 그대로 옮겨져요.</div>
+                <div style="font-weight:550">📲 QR 코드 · 6자리 코드 3초 무선 전송 (아이폰 · 안드로이드 공용)</div>
+                <div class="small sub">ZIP 파일이나 카톡·파일 앱을 거칠 필요 없이, 보내는 기기에서 QR을 띄우고 <b>아이폰 · 안드로이드 · 아이패드 · 갤탭</b> 카메라로 비추면(또는 6자리 숫자 코드를 입력하면) 책·표지·형광펜·스티커·다이어리가 암호화 직통으로 바로 꽂혀요! 폰 → PC 역방향 전송도 그대로 돼요.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="btn primary" id="stQrSend">QR로 보내기</button>
+                <button class="btn" id="stQrRecv">코드로 받기</button>
               </div>
             </div>
             <div class="group-row">
@@ -2141,17 +2569,24 @@
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">백업 파일 불러오기</div>
+                <div style="font-weight:550">백업 · 소장본 파일 불러오기</div>
                 <div class="small sub">내보낸 백업(.zip / .json)이나 단독 소장본(.html)을 넣어 복원해요.</div>
               </div>
-              <button class="btn" onclick="document.getElementById('fileInput').click()">백업 불러오기</button>
+              <button class="btn" onclick="document.getElementById('fileInput').click()">파일 불러오기</button>
             </div>
           </div>
         </div>
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">4. 화면 모양 · 개인정보 안내</div>
+          <div style="font-weight:650;margin:0 2px 8px">4. 바탕화면 · 홈 화면 앱 설치 & 테마</div>
           <div class="group">
+            <div class="group-row">
+              <div class="grow">
+                <div style="font-weight:550">${isRunningStandalone() ? '✓ 현재 독립 앱으로 실행 중이에요' : '바탕화면 · 독(Dock) · 폰 홈 화면에 앱으로 설치'}</div>
+                <div class="small sub">크롬 주소창 아이콘을 찾을 필요 없이 오른쪽 버튼을 누르면 바로 앱 설치 창(또는 현재 브라우저별 2초 설치 안내)이 열려요.</div>
+              </div>
+              <button class="btn primary" id="stInstallApp" ${isRunningStandalone() ? 'disabled' : ''}>${isRunningStandalone() ? '설치됨' : '앱으로 설치'}</button>
+            </div>
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">앱 화면 테마</div>
@@ -2165,8 +2600,8 @@
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">100% 내 기기 로컬 동작 (서버 전송 0%)</div>
-                <div class="small sub">크랙 라이브러리는 별도 외부 서버로 대화 내용을 일절 보내지 않아요. 모든 로그와 일기는 오직 내 브라우저와 내가 연결한 내 컴퓨터 폴더 안에만 보관돼요.</div>
+                <div style="font-weight:550">100% 내 기기 로컬 동작 (서버 저장 0%)</div>
+                <div class="small sub">크랙 라이브러리는 외부 서버에 대화 내용을 저장하지 않아요. QR 전송도 브라우저 안에서 AES-256으로 암호화되어 직통 전달돼요.</div>
               </div>
               <span class="tag green">오프라인 · 안전</span>
             </div>
@@ -2182,6 +2617,9 @@
       showToast('폴더 연결을 해제했어요. (폴더 안의 파일들은 그대로 안전하게 남아 있어요)');
       renderMain();
     };
+    $('stQrSend').onclick = () => openQrSyncSheet({ mode: 'send' });
+    $('stQrRecv').onclick = () => openQrSyncSheet({ mode: 'receive' });
+    $('stInstallApp').onclick = triggerAppInstall;
     $('stExportZip').onclick = async () => {
       const blob = await S.exportFullBackupZip();
       S.downloadBlob(blob, `크랙라이브러리_전체백업_${fmtYmd(new Date())}.zip`);
@@ -2288,6 +2726,23 @@
       if (isMobileViewport()) setSideCollapsed(true);
       $('fileInput').click();
     };
+    if ($('btnQrSide')) {
+      $('btnQrSide').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
+    }
+    if ($('btnInstallAppSide')) {
+      $('btnInstallAppSide').onclick = triggerAppInstall;
+    }
+    window.addEventListener('beforeinstallprompt', e => {
+      deferredInstallPrompt = e;
+      syncInstallButtonsVisibility();
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      syncInstallButtonsVisibility();
+    });
+    window.addEventListener('hashchange', () => {
+      checkUrlQrHash();
+    });
     $('btnBackToLib').onclick = () => setNav('all');
 
     const toggleSide = () => {
@@ -2359,7 +2814,7 @@
       }
       if (e.key === 'Escape') {
         if ($('lightboxHost').innerHTML) { $('lightboxHost').innerHTML = ''; return; }
-        if ($('sheetHost').innerHTML) { $('sheetHost').innerHTML = ''; return; }
+        if ($('sheetHost').innerHTML) { closeActiveQrSession(); $('sheetHost').innerHTML = ''; return; }
         if ($('popoverHost').innerHTML) { closePopovers(); return; }
         if (state.readingBookId) { setNav('all'); return; }
       }
@@ -2427,8 +2882,10 @@
     }
 
     wireGlobalEvents();
+    syncInstallButtonsVisibility();
     syncIosTabbar();
     renderMain();
+    checkUrlQrHash();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
       let refreshing = false;
@@ -2439,7 +2896,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-7').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-8').then(reg => reg.update()).catch(() => {});
     }
   }
 

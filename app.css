@@ -1547,3 +1547,80 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- QR 무선 전송 (PC ↔ 아이폰 · 안드로이드 · 태블릿) ---------- */
+.qr-box-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 11px;
+  padding: 16px 14px;
+  background: var(--fill-2, rgba(128, 128, 128, .06));
+  border-radius: 16px;
+  border: .5px solid var(--sep);
+  text-align: center;
+}
+.qr-svg-card {
+  width: 212px;
+  height: 212px;
+  padding: 10px;
+  background: #ffffff;
+  border-radius: 18px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .12), 0 0 0 1px rgba(0, 0, 0, .06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qr-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--sep-strong);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-variant-numeric: tabular-nums;
+}
+.qr-code-num {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: 1.5px;
+  color: var(--label);
+}
+.qr-prog-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, .18);
+  overflow: hidden;
+}
+.qr-prog-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .22s ease;
+}
+.qr-prog-bar.ok {
+  background: #30d158;
+}
+.qr-pin-input {
+  width: 100%;
+  max-width: 240px;
+  text-align: center;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 24px !important;
+  font-weight: 750;
+  letter-spacing: 4px;
+  padding: 11px 14px !important;
+  border-radius: 14px !important;
+}
+.qr-inapp-warn {
+  background: rgba(255, 149, 0, .13);
+  border: 1px solid rgba(255, 149, 0, .38);
+  border-radius: 12px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: left;
+}
