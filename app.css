@@ -1164,89 +1164,354 @@
   align-items: start;
 }
 
+.ios-tabbar,
+.ios-only,
+.ios-lib-subbar,
+.ios-sheet-dim {
+  display: none;
+}
+
 @media (hover: none) {
   .book-hover-bar { display: none; }
 }
 
+/* ---------- 모바일 (<= 860px): iOS HIG 네이티브 전환 (하단 탭 바 · iOS 네비게이션 바 · iOS 바텀 시트) ---------- */
 @media (max-width: 860px) {
-  .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: 252px;
-    flex: none;
-    max-width: 82vw;
-    height: 100vh;
-    height: 100dvh;
-    z-index: 500;
-    box-shadow: 12px 0 40px rgba(0, 0, 0, .32);
+  /* 데스크톱 맥 사이드바·접기 버튼 완전 숨김 → iOS 하단 탭 바로 대체 */
+  .sidebar,
+  #btnExpandSide,
+  .side-backdrop,
+  .mac-only {
+    display: none !important;
   }
-  .app:not(.side-collapsed) .side-backdrop {
-    display: block;
+  .ios-only {
+    display: inline-flex;
   }
+
+  /* iOS Safari 입력창 포커스 자동 확대(16px 미만 확대 버그) 방지 */
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+
+  /* iOS 상단 네비게이션 바 (단일 줄 고정) */
   .toolbar {
-    padding: 8px 12px;
-    gap: 7px 6px;
+    padding: 7px 14px;
+    min-height: 48px;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  #btnBackToLib {
+    color: var(--accent);
+    font-weight: 560;
+    padding: 4px 6px 4px 2px;
+    margin-left: -4px;
   }
   .tb-title {
-    flex: 1 1 calc(100% - 110px);
-    min-width: 120px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .tb-title h1 {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+  }
+  .app.is-reading .tb-title h1 {
+    font-size: 14.5px;
+    font-weight: 650;
+  }
+  .tb-sub {
+    display: none;
+  }
+  .app.is-reading .tb-sub {
+    display: block;
+    font-size: 11px;
   }
   .tb-tools {
-    width: 100%;
-    flex-wrap: wrap;
-    gap: 6px;
+    width: auto;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
   }
-  .tb-tools .search { min-width: 110px; flex: 1 1 130px; }
-  .tb-tools .tbtn { padding: 4px 7px; font-size: 12px; }
-  .tb-tools .btn { padding: 3px 9px; font-size: 12px; }
-  .tb-tools select.inp { padding: 3px 6px; font-size: 12px; max-width: 148px; }
-  .lib-hero { flex-direction: column; align-items: flex-start; }
-  .group-row { flex-wrap: wrap; }
-  .group-row .grow { min-width: 180px; }
+  .tb-tools .tbtn {
+    min-height: 34px;
+    padding: 5px 8px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+  .tb-tools .btn {
+    min-height: 32px;
+    padding: 5px 12px;
+    font-size: 13px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+
+  /* iOS 서재 서브 헤더 (둥근 검색창 + 필터 알약) */
+  .ios-lib-subbar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .ios-search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    background: var(--seg-bg);
+    border-radius: 10px;
+    padding: 7px 11px;
+    min-height: 36px;
+  }
+  .ios-search-box svg {
+    width: 15px;
+    height: 15px;
+    stroke: var(--label-2);
+    fill: none;
+    stroke-width: 1.8;
+    flex: none;
+  }
+  .ios-search-box input {
+    border: 0;
+    background: transparent;
+    outline: none;
+    width: 100%;
+    padding: 0;
+  }
+  .ios-pills-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ios-pills-row::-webkit-scrollbar { display: none; }
+  .ios-pill {
+    appearance: none;
+    border: .5px solid var(--sep-strong);
+    background: var(--panel);
+    color: var(--label-2);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    font-weight: 550;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+  }
+  .ios-pill.on {
+    background: var(--accent);
+    color: #fff;
+    border-color: transparent;
+  }
+
+  /* iOS 하단 프로스트 탭 바 */
+  .ios-tabbar {
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 400;
+    height: calc(54px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 6px env(safe-area-inset-bottom, 0px);
+    background: var(--toolbar);
+    backdrop-filter: saturate(180%) blur(22px);
+    -webkit-backdrop-filter: saturate(180%) blur(22px);
+    border-top: .5px solid var(--sep-strong);
+  }
+  .app.is-reading .ios-tabbar {
+    display: none !important;
+  }
+  .ios-tab {
+    flex: 1;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--label-2);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 2px 0;
+    font-size: 10.5px;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .ios-tab svg {
+    width: 21px;
+    height: 21px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.65;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .ios-tab.on {
+    color: var(--accent);
+  }
+
+  /* 본문 하단 탭 바 여백 확보 */
   .view-scroll {
-    padding: 14px 14px calc(36px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 14px calc(78px + env(safe-area-inset-bottom, 0px));
   }
   .books-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px 14px;
+    gap: 18px 14px;
   }
+  .lib-hero { flex-direction: column; align-items: flex-start; }
+  .group-row { flex-wrap: wrap; min-height: 46px; }
+  .group-row .grow { min-width: 180px; }
+
+  /* iOS 토글 스위치 & 세그먼트 터치 크기 */
+  .switch {
+    width: 44px;
+    height: 26px;
+    border-radius: 13px;
+  }
+  .switch::after {
+    top: 2px;
+    left: 2px;
+    width: 22px;
+    height: 22px;
+  }
+  .switch:checked::after {
+    transform: translateX(18px);
+  }
+  .seg button {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+
+  /* iOS 바텀 시트 (모달 · Aa 조판 · 다꾸 스티커 · 목차 드로어 공통) */
+  @keyframes iosSheetUp {
+    from { opacity: 0; transform: translateY(40px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .sheet-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .sheet,
+  .sheet.wide {
+    max-width: 100%;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    animation: iosSheetUp .22s cubic-bezier(.2, .9, .25, 1);
+  }
+  .sheet::before,
+  .aa-popover::before,
+  .sticker-tray::before,
+  .reader-drawer::before {
+    content: "";
+    display: block;
+    width: 36px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--sep-strong);
+    margin: 8px auto 2px;
+    flex: none;
+  }
+  .sheet-hd .lights {
+    display: none;
+  }
+  .sheet-hd {
+    justify-content: center;
+    position: relative;
+    padding: 8px 16px 10px;
+  }
+  .sheet-bd {
+    max-height: 74dvh;
+    padding: 14px 16px;
+  }
+  .sheet-ft {
+    padding: 10px 16px 12px;
+  }
+  .sheet-ft .btn {
+    min-height: 36px;
+    padding: 6px 16px;
+    border-radius: 10px;
+    font-size: 14px;
+  }
+
+  .ios-sheet-dim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 840;
+    background: rgba(0, 0, 0, .28);
+  }
+
+  .aa-popover {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 78dvh;
+    border-radius: 20px 20px 0 0;
+    padding: 4px 18px calc(20px + env(safe-area-inset-bottom, 0px));
+    animation: iosSheetUp .22s cubic-bezier(.2, .9, .25, 1);
+  }
+  .aa-row {
+    min-height: 44px;
+  }
+
+  .sticker-tray {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    animation: iosSheetUp .22s cubic-bezier(.2, .9, .25, 1);
+  }
+
   .reader-drawer {
-    position: absolute;
-    inset: 0 auto 0 0;
-    max-width: 82vw;
-    height: 100%;
-    z-index: 40;
-    box-shadow: 10px 0 30px rgba(0, 0, 0, .24);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: 100%;
+    max-width: 100%;
+    height: 68dvh;
+    z-index: 855;
+    border-right: 0;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, .28);
+    animation: iosSheetUp .22s cubic-bezier(.2, .9, .25, 1);
   }
+
   .reader-scroll-wrap {
-    padding: 14px 10px calc(72px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 8px calc(48px + env(safe-area-inset-bottom, 0px));
   }
   .novel-paper {
-    padding: 28px 18px 46px;
-  }
-  .aa-popover {
-    right: 10px;
-    left: 10px;
-    width: auto;
-    max-width: 360px;
-    margin-left: auto;
-  }
-  .sticker-tray {
-    right: 10px;
-    left: 10px;
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-    width: auto;
-    max-width: 360px;
-    margin-left: auto;
+    padding: 26px 18px 44px;
+    border-radius: 10px;
   }
   .hl-popover {
-    max-width: calc(100vw - 20px);
+    left: 10px !important;
+    right: 10px !important;
+    width: auto;
+    max-width: none;
+    justify-content: center;
     flex-wrap: wrap;
+    padding: 9px 10px;
+    border-radius: 14px;
   }
+  .hl-dot { width: 24px; height: 24px; }
   .quote-preview-card {
     width: 100%;
     max-width: 440px;
-    padding: 26px 22px 22px;
+    padding: 26px 20px 22px;
   }
   .diary-page {
     padding: 18px 16px 28px;

@@ -57,9 +57,9 @@
 
     // 발췌 카드 스튜디오 상태
     quoteDraft: {
-      quote: '“지나간 이야기들을 모아 둔 기록장이요. 그냥 흘려보내기 아까운 밤이나, 나중에 다시 펼쳐 보고 싶은 대화가 생길 때마다 한 줄씩 적어 두거든요.”',
-      speaker: '강시우',
-      bookTitle: '별빛 서점의 자정 손님',
+      quote: '책 본문에서 문단을 눌러 [카드]를 고르거나, 여기에 간직하고 싶은 문장을 직접 적어 보세요.',
+      speaker: '',
+      bookTitle: '',
       dateLabel: fmtDotDate(new Date()),
       themeId: 'cream',
       align: 'left',
@@ -192,14 +192,28 @@
     }
   }
 
+  function syncIosTabbar() {
+    $('app').classList.toggle('is-reading', Boolean(state.readingBookId));
+    const bar = $('iosTabbar');
+    if (!bar) return;
+    const isLibGroup = state.nav === 'all' || state.nav === 'reading' || state.nav === 'fav' || state.nav.startsWith('tag:');
+    bar.querySelectorAll('.ios-tab[data-ios-nav]').forEach(btn => {
+      const target = btn.dataset.iosNav;
+      const active = target === 'all' ? isLibGroup : state.nav === target;
+      btn.classList.toggle('on', active);
+    });
+  }
+
   function setNav(nav) {
     closePopovers();
     state.readingBookId = null;
+    state.drawerOpen = false;
     state.nav = nav;
     $('readerStage').hidden = true;
     $('mainView').hidden = false;
     $('btnBackToLib').hidden = true;
     document.querySelectorAll('.sidebar .nav').forEach(b => b.classList.toggle('on', b.dataset.nav === nav));
+    syncIosTabbar();
     renderMain();
   }
 
@@ -269,21 +283,22 @@
     $('tbSub').textContent = sub;
 
     $('tbTools').innerHTML = `
-      <label class="search">
+      <label class="search mac-only">
         <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
         <input id="libSearchInp" type="search" placeholder="제목 · 작가 · 본문 검색" value="${esc(state.searchQuery)}">
       </label>
-      <select class="inp" id="libSortSel" aria-label="정렬">
+      <select class="inp mac-only" id="libSortSel" aria-label="정렬">
         <option value="recent" ${state.prefs.libSort === 'recent' ? 'selected' : ''}>최근 읽은/수정한 순</option>
         <option value="added" ${state.prefs.libSort === 'added' ? 'selected' : ''}>최근 추가한 순</option>
         <option value="title" ${state.prefs.libSort === 'title' ? 'selected' : ''}>제목순</option>
         <option value="length" ${state.prefs.libSort === 'length' ? 'selected' : ''}>분량 많은 순</option>
       </select>
-      <div class="seg" id="libViewSeg">
+      <div class="seg mac-only" id="libViewSeg">
         <button data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
         <button data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
       </div>
-      <button class="btn" id="btnTbImport">파일 추가</button>
+      <button class="btn primary ios-only" id="btnTbImportIos">+ 추가</button>
+      <button class="btn mac-only" id="btnTbImport">파일 추가</button>
     `;
 
     $('libSearchInp').oninput = e => { state.searchQuery = e.target.value; paintBooksList(); };
@@ -293,6 +308,7 @@
       state.prefs.libView = v; savePrefs(); renderLibraryView();
     };
     $('btnTbImport').onclick = () => $('fileInput').click();
+    $('btnTbImportIos').onclick = () => $('fileInput').click();
 
     paintBooksList();
   }
@@ -329,6 +345,22 @@
       return tb - ta;
     });
 
+    const allTags = [...new Set(state.books.flatMap(b => b.tags || []).filter(Boolean))];
+    const iosSubbar = `
+      <div class="ios-lib-subbar">
+        <label class="ios-search-box">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <input id="iosLibSearchInp" type="search" placeholder="제목 · 작가 · 본문 검색" value="${esc(state.searchQuery)}">
+        </label>
+        <div class="ios-pills-row" id="iosFilterPills">
+          <button type="button" class="ios-pill ${state.nav === 'all' ? 'on' : ''}" data-inav="all">전체 (${state.books.length})</button>
+          <button type="button" class="ios-pill ${state.nav === 'reading' ? 'on' : ''}" data-inav="reading">읽는 중</button>
+          <button type="button" class="ios-pill ${state.nav === 'fav' ? 'on' : ''}" data-inav="fav">★ 즐겨찾기</button>
+          ${allTags.map(tg => `<button type="button" class="ios-pill ${state.nav === 'tag:' + tg ? 'on' : ''}" data-inav="tag:${esc(tg)}">#${esc(tg)}</button>`).join('')}
+        </div>
+      </div>
+    `;
+
     const reconnectBanner = (!S.getFolderName() && state.folderStatus.state === 'needs-permission') ? `
       <div class="lib-hero" style="border-left:3px solid var(--accent)">
         <div class="lib-hero-txt">
@@ -342,7 +374,7 @@
     ` : '';
 
     if (!list.length) {
-      view.innerHTML = reconnectBanner + `
+      view.innerHTML = iosSubbar + reconnectBanner + `
         <div class="empty-state">
           <div class="em-ico">
             <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 3.5h8.5a3 3 0 0 1 3 3v10H6.5a2.5 2.5 0 0 0-2.5 2.5V3.5z"/><path d="M4 15.5h11.5"/></svg>
@@ -353,7 +385,6 @@
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="btn primary big" id="btnEmptyImport">채팅 파일 불러오기</button>
               <button class="btn big" id="btnEmptyFolder">내 PC 폴더 연결</button>
-              <button class="btn soft big" id="btnEmptySample">예시 책으로 둘러보기</button>
             </div>
           `}
         </div>
@@ -363,7 +394,7 @@
     }
 
     if (state.prefs.libView === 'list') {
-      view.innerHTML = reconnectBanner + `
+      view.innerHTML = iosSubbar + reconnectBanner + `
         <div style="overflow-x:auto;border-radius:10px;box-shadow:var(--shadow-card)">
         <table class="books-table" style="box-shadow:none;min-width:580px">
           <thead>
@@ -401,7 +432,7 @@
         </div>
       `;
     } else {
-      view.innerHTML = reconnectBanner + `
+      view.innerHTML = iosSubbar + reconnectBanner + `
         <div class="books-grid">
           ${list.map(b => {
             const pct = Math.round((b.progress?.ratio || 0) * 100);
@@ -458,12 +489,21 @@
     if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
     if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
     if ($('btnEmptyFolder')) $('btnEmptyFolder').onclick = handleConnectFolder;
-    if ($('btnEmptySample')) $('btnEmptySample').onclick = async () => {
-      const sample = K.createSampleBook();
-      await upsertImportedBook(sample);
-      showToast('예시 도서를 서재에 꽂았어요!');
-      renderMain();
-    };
+    if ($('iosLibSearchInp')) {
+      $('iosLibSearchInp').oninput = e => {
+        state.searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        paintBooksList();
+        const next = $('iosLibSearchInp');
+        if (next) { next.focus(); if (pos != null) next.setSelectionRange(pos, pos); }
+      };
+    }
+    if ($('iosFilterPills')) {
+      $('iosFilterPills').onclick = e => {
+        const pill = e.target.closest('[data-inav]');
+        if (pill) setNav(pill.dataset.inav);
+      };
+    }
   }
 
   // ---------- 2. 웹소설 리더 화면 ----------
@@ -480,6 +520,7 @@
     $('mainView').hidden = true;
     $('readerStage').hidden = false;
     $('btnBackToLib').hidden = false;
+    syncIosTabbar();
     renderReader();
   }
 
@@ -511,32 +552,34 @@
     $('tbTools').innerHTML = `
       <button class="tbtn ${state.drawerOpen ? 'on' : ''}" id="btnRdDrawer" title="목차 · 형광펜 · 장기기억">
         <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
-        <span>목차</span>
+        <span class="mac-only">목차</span>
       </button>
-      <label class="search" style="min-width:136px">
+      <label class="search mac-only" style="min-width:136px">
         <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
         <input id="rdSearchInp" type="search" placeholder="책 안 검색" value="${esc(state.readerSearch)}">
       </label>
-      <button class="tbtn ${book.favorite ? 'on' : ''}" id="btnRdFav" title="즐겨찾기">${book.favorite ? '★' : '☆'}</button>
+      <button class="tbtn mac-only ${book.favorite ? 'on' : ''}" id="btnRdFav" title="즐겨찾기">${book.favorite ? '★' : '☆'}</button>
       <button class="tbtn ${state.stickerTrayOpen && state.stickerTrayTarget === 'reader' ? 'on' : ''}" id="btnRdSticker" title="페이지 여백에 다꾸 스티커·마스킹테이프 붙이기">
         <svg viewBox="0 0 16 16"><path d="M3 3.5h10v6.5L9.5 13H3z"/><path d="M9.5 13V9.5H13"/></svg>
-        <span>다꾸 스티커</span>
+        <span class="mac-only">다꾸 스티커</span>
       </button>
       <button class="tbtn ${state.aaOpen ? 'on' : ''}" id="btnRdAa" title="글꼴 · 종이 색 · 책장 넘기기 조판 설정">
-        <span style="font-family:var(--font-serif);font-weight:700;font-size:13.5px">Aa</span>
-        <span>조판</span>
+        <span style="font-family:var(--font-serif);font-weight:700;font-size:14px">Aa</span>
+        <span class="mac-only">조판</span>
       </button>
-      <button class="tbtn" id="btnRdCover" title="표지 꾸미기">표지</button>
-      <button class="btn soft" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
+      <button class="tbtn mac-only" id="btnRdCover" title="표지 꾸미기">표지</button>
+      <button class="btn soft mac-only" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
+      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · 소장본 · 관리" style="font-weight:700;font-size:16px">⋯</button>
     `;
 
-    $('btnRdDrawer').onclick = () => { state.drawerOpen = !state.drawerOpen; renderReader(); };
+    $('btnRdDrawer').onclick = e => { e.stopPropagation(); state.aaOpen = false; state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; state.drawerOpen = !state.drawerOpen; renderReader(); };
     $('rdSearchInp').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
     $('btnRdFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); renderReader(); };
-    $('btnRdSticker').onclick = e => { e.stopPropagation(); toggleStickerTray('reader'); };
-    $('btnRdAa').onclick = e => { e.stopPropagation(); toggleAaPopover(); };
+    $('btnRdSticker').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleStickerTray('reader'); renderReader(); };
+    $('btnRdAa').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleAaPopover(); renderReader(); };
     $('btnRdCover').onclick = () => openCoverStudio(book);
     $('btnRdExportHtml').onclick = () => openStandaloneExportSheet(book);
+    $('btnRdMoreIos').onclick = () => openIosReaderMenuSheet(book, chapters);
 
     paintReaderStage(book, chapters);
   }
@@ -619,7 +662,9 @@
     stage.setAttribute('data-paper', state.prefs.paper);
     const curCh = chapters[state.chapterIdx];
 
-    const drawerHtml = state.drawerOpen ? buildReaderDrawerHtml(book, chapters) : '';
+    const drawerHtml = state.drawerOpen
+      ? `<div class="ios-sheet-dim" id="drawerDim"></div>` + buildReaderDrawerHtml(book, chapters)
+      : '';
     const typoVars = [
       `--novel-font:${fontStackFor(state.prefs.font)}`,
       `--novel-size:${state.prefs.size}px`,
@@ -776,14 +821,25 @@
     if ($('pgPrevZone')) $('pgPrevZone').onclick = () => turnPage(-1, chapters);
     if ($('pgNextZone')) $('pgNextZone').onclick = () => turnPage(1, chapters);
 
+    if ($('drawerDim')) $('drawerDim').onclick = () => { state.drawerOpen = false; renderReader(); };
     const drawer = $('readerDrawer');
     if (drawer) {
       drawer.querySelectorAll('[data-dtab]').forEach(b => b.onclick = () => { state.drawerTab = b.dataset.dtab; renderReader(); });
-      drawer.querySelectorAll('[data-go-ch]').forEach(b => b.onclick = () => { state.chapterIdx = Number(b.dataset.goCh); state.pagedIndex = 0; renderReader(); });
+      drawer.querySelectorAll('[data-go-ch]').forEach(b => b.onclick = () => {
+        state.chapterIdx = Number(b.dataset.goCh);
+        state.pagedIndex = 0;
+        if (isMobileViewport()) state.drawerOpen = false;
+        renderReader();
+      });
       drawer.querySelectorAll('[data-hl-jump]').forEach(el => el.onclick = () => {
         const turnId = el.dataset.hlJump.split(':')[0];
         const chIdx = chapters.findIndex(c => c.turns.some(t => t.id === turnId));
-        if (chIdx >= 0) { state.chapterIdx = chIdx; state.pagedIndex = 0; renderReader(); }
+        if (chIdx >= 0) {
+          state.chapterIdx = chIdx;
+          state.pagedIndex = 0;
+          if (isMobileViewport()) state.drawerOpen = false;
+          renderReader();
+        }
       });
     }
 
@@ -1791,6 +1847,44 @@
     };
   }
 
+  function openIosReaderMenuSheet(book, chapters) {
+    const host = $('sheetHost');
+    host.innerHTML = `
+      <div class="sheet-backdrop" id="iosRdBackdrop">
+        <div class="sheet" onclick="event.stopPropagation()">
+          <div class="sheet-hd"><h3>${esc(book.title)}</h3></div>
+          <div class="sheet-bd" style="display:flex;flex-direction:column;gap:12px">
+            <label class="ios-search-box" style="display:flex">
+              <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+              <input id="iosRdSearch" type="search" placeholder="이 책 안에서 대사·단어 검색…" value="${esc(state.readerSearch)}">
+            </label>
+            <div class="group">
+              <div class="group-row" id="iosActFav" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">${book.favorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기에 추가'}</div>
+              </div>
+              <div class="group-row" id="iosActCover" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">표지 · 띠지 꾸미기</div>
+              </div>
+              <div class="group-row" id="iosActHtml" style="cursor:pointer">
+                <div class="grow" style="font-weight:550;color:var(--accent)">단독 소장본 (.html) 파일로 저장</div>
+              </div>
+              <div class="group-row" id="iosActManage" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">삽화 오프라인 보관 · 도서 관리</div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-ft"><button class="btn primary" id="iosRdDone" style="width:100%">완료</button></div>
+        </div>
+      </div>
+    `;
+    $('iosRdBackdrop').onclick = $('iosRdDone').onclick = () => { host.innerHTML = ''; };
+    $('iosRdSearch').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
+    $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); host.innerHTML = ''; renderReader(); };
+    $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
+    $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
+    $('iosActManage').onclick = () => { host.innerHTML = ''; openBookDetailSheet(book); };
+  }
+
   function openBookDetailSheet(book) {
     const host = $('sheetHost');
     const cachedCnt = Object.keys(book.offlineImages || {}).length;
@@ -2122,7 +2216,12 @@
     };
     $('btnCollapseSide').onclick = toggleSide;
     $('btnExpandSide').onclick = toggleSide;
-    if ($('sideBackdrop')) $('sideBackdrop').onclick = () => setSideCollapsed(true);
+    if ($('iosTabbar')) {
+      $('iosTabbar').addEventListener('click', e => {
+        const tab = e.target.closest('.ios-tab[data-ios-nav]');
+        if (tab) setNav(tab.dataset.iosNav);
+      });
+    }
 
     // 파일 인풋
     $('fileInput').onchange = async e => { await handleFiles(e.target.files); e.target.value = ''; };
@@ -2231,16 +2330,19 @@
     state.folderStatus = await S.reconnectSavedFolder({ prompt: false });
     await reloadDataFromIdb();
 
-    // 처음 방문해 책이 0권이고 첫 실행 기록이 없으면 예시 도서 1권 자동 등록 (언제든 지울 수 있음)
-    const welcomed = await S.idb.getKv('welcomedV1');
-    if (!welcomed && state.books.length === 0) {
-      await S.idb.setKv('welcomedV1', true);
-      await S.saveBook(K.createSampleBook());
+    // 이전 버전이 자동으로 넣어 두었던 샘플 예시 도서가 남아 있으면 자동 정리
+    const autoSamples = state.books.filter(b =>
+      b.id === 'sample_dearest_welcome' ||
+      b.id === 'sample_welcome_book' ||
+      /\(예시 도서\)\s*$/.test(b.title || '')
+    );
+    if (autoSamples.length) {
+      for (const sb of autoSamples) await S.deleteBook(sb.id);
       await reloadDataFromIdb();
     }
 
     wireGlobalEvents();
-    if (isMobileViewport()) setSideCollapsed(true);
+    syncIosTabbar();
     renderMain();
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
@@ -2252,7 +2354,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-4').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-6').then(reg => reg.update()).catch(() => {});
     }
   }
 
