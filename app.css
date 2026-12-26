@@ -934,13 +934,14 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  overflow: hidden;
-  z-index: 8;
+  overflow: visible;
+  z-index: 15;
 }
 .placed-sticker {
   position: absolute;
   pointer-events: auto;
   user-select: none;
+  -webkit-user-select: none;
   touch-action: none;
   cursor: grab;
   transform-origin: center center;
@@ -948,34 +949,56 @@
 }
 .placed-sticker:active { cursor: grabbing; }
 .placed-sticker.editing {
-  outline: 1.5px dashed var(--accent);
+  outline: 2px dashed var(--accent);
   outline-offset: 4px;
   border-radius: 6px;
+  z-index: 25;
 }
 .placed-sticker .st-ctrl {
   position: absolute;
-  top: -24px;
+  bottom: calc(100% + 8px);
   left: 50%;
-  transform: translateX(-50%);
+  transform: translateX(-50%) rotate(var(--unrot, 0deg));
   display: none;
+  align-items: center;
   gap: 3px;
-  background: rgba(28, 28, 30, .88);
+  background: rgba(28, 28, 30, .92);
   color: #fff;
-  border-radius: 6px;
-  padding: 2px 5px;
+  border-radius: 8px;
+  padding: 3px 6px;
   font-family: var(--font);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .26);
 }
-.placed-sticker.editing .st-ctrl,
-.placed-sticker:hover .st-ctrl { display: inline-flex; }
+.placed-sticker.near-top .st-ctrl {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+.placed-sticker.editing .st-ctrl { display: inline-flex; }
+@media (hover: hover) {
+  .placed-sticker:hover .st-ctrl { display: inline-flex; }
+}
 .st-ctrl button {
   border: 0;
   background: transparent;
   color: #fff;
-  padding: 1px 4px;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 5px;
+  padding: 2px 5px;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.st-ctrl button:hover { background: rgba(255, 255, 255, .16); }
+.st-ctrl button.st-done {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  margin-left: 2px;
 }
 
 /* 스티커 팔레트 패널 */
@@ -1508,6 +1531,8 @@
     border-radius: 14px;
   }
   .hl-dot { width: 24px; height: 24px; }
+  .st-ctrl { padding: 4px 7px; gap: 4px; border-radius: 10px; }
+  .st-ctrl button { min-width: 30px; min-height: 30px; font-size: 14px; }
   .quote-preview-card {
     width: 100%;
     max-width: 440px;

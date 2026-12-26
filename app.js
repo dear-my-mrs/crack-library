@@ -843,21 +843,28 @@
       });
     }
 
-    // 문단 클릭 -> 형광펜 · 메모 · 발췌 카드 · 다이어리 연결 팝오버
+    // 문단 클릭 -> 스티커 편집 중이었으면 내려놓기만 하고 형광펜 창은 띄우지 않음
     const stage = $('readerStage');
     stage.querySelectorAll('.nv-p[data-pkey]').forEach(pEl => {
       pEl.addEventListener('click', e => {
-        if (window.getSelection()?.toString().trim().length > 0) {
-          // 드래그 선택도 동일하게 해당 문단 팝오버 제공
+        if (state.selectedStickerId || Date.now() - lastStickerDeselectAt < 420) {
+          deselectAllStickers();
+          e.stopPropagation();
+          return;
         }
         e.stopPropagation();
         openHighlightPopover(book, pEl, e.clientX, e.clientY);
       });
     });
 
-    // 삽화 클릭 -> 확대 라이트박스 + 표지 지정
+    // 삽화 클릭 -> 스티커 편집 중이었으면 내려놓기만 하고 확대 창은 띄우지 않음
     stage.querySelectorAll('.nv-illust img').forEach(img => {
       img.addEventListener('click', e => {
+        if (state.selectedStickerId || Date.now() - lastStickerDeselectAt < 420) {
+          deselectAllStickers();
+          e.stopPropagation();
+          return;
+        }
         e.stopPropagation();
         openImageLightbox(book, img.src, img.dataset.orig || img.src);
       });
@@ -1088,22 +1095,34 @@
   }
 
   // ---------- 다꾸 스티커 트레이 & 드래그 앤 드롭 배치 ----------
+  let lastStickerDeselectAt = 0;
+  function deselectAllStickers() {
+    if (!state.selectedStickerId && !document.querySelector('.placed-sticker.editing')) return false;
+    state.selectedStickerId = null;
+    lastStickerDeselectAt = Date.now();
+    document.querySelectorAll('.placed-sticker.editing').forEach(el => el.classList.remove('editing'));
+    return true;
+  }
+
   function renderPlacedStickersHtml(list) {
     return (list || []).map(st => {
       const def = K.findSticker(st.stickerId, state.customStickers);
       const uri = st.customSrc || (def ? K.stickerDataUri(def) : '');
       if (!uri) return '';
+      const rot = st.rot || 0;
+      const nearTop = (st.y ?? 20) < 12 ? 'near-top' : '';
       return `
-        <div class="placed-sticker ${state.selectedStickerId === st.id ? 'editing' : ''}" data-stid="${esc(st.id)}"
-             style="left:${st.x}%;top:${st.y}%;width:${st.size || 72}px;transform:translate(-50%,-50%) rotate(${st.rot || 0}deg)">
+        <div class="placed-sticker ${nearTop} ${state.selectedStickerId === st.id ? 'editing' : ''}" data-stid="${esc(st.id)}"
+             style="left:${st.x}%;top:${st.y}%;width:${st.size || 72}px;--unrot:${-rot}deg;transform:translate(-50%,-50%) rotate(${rot}deg)">
           <div class="st-ctrl">
             <button type="button" data-stact="rotL" title="왼쪽 회전">↺</button>
             <button type="button" data-stact="rotR" title="오른쪽 회전">↻</button>
             <button type="button" data-stact="sm" title="작게">−</button>
             <button type="button" data-stact="lg" title="크게">+</button>
             <button type="button" data-stact="del" title="떼기">✕</button>
+            <button type="button" class="st-done" data-stact="done" title="이 자리에 내려놓기">✓</button>
           </div>
-          <img src="${esc(uri)}" alt="" draggable="false" style="width:100%;height:auto;display:block">
+          <img src="${esc(uri)}" alt="" draggable="false" style="width:100%;height:auto;display:block;pointer-events:none">
         </div>
       `;
     }).join('');
@@ -1117,11 +1136,17 @@
       const item = stickerArray.find(x => x.id === id);
       if (!item) return;
 
+      el.addEventListener('click', e => e.stopPropagation());
+
       el.querySelectorAll('[data-stact]').forEach(btn => {
         btn.addEventListener('pointerdown', e => e.stopPropagation());
         btn.addEventListener('click', async e => {
           e.stopPropagation();
           const act = btn.dataset.stact;
+          if (act === 'done') {
+            deselectAllStickers();
+            return;
+          }
           if (act === 'rotL') item.rot = (item.rot || 0) - 12;
           else if (act === 'rotR') item.rot = (item.rot || 0) + 12;
           else if (act === 'sm') item.size = Math.max(28, (item.size || 72) - 10);
@@ -1129,11 +1154,13 @@
           else if (act === 'del') {
             const idx = stickerArray.findIndex(x => x.id === id);
             if (idx >= 0) stickerArray.splice(idx, 1);
+            if (state.selectedStickerId === id) state.selectedStickerId = null;
             el.remove();
             await onChanged();
             return;
           }
           el.style.width = `${item.size}px`;
+          el.style.setProperty('--unrot', `${-(item.rot || 0)}deg`);
           el.style.transform = `translate(-50%,-50%) rotate(${item.rot || 0}deg)`;
           await onChanged();
         });
@@ -1143,27 +1170,56 @@
         if (e.target.closest('.st-ctrl')) return;
         e.preventDefault();
         e.stopPropagation();
+
+        const wasSelected = state.selectedStickerId === id && el.classList.contains('editing');
         state.selectedStickerId = id;
-        layerEl.querySelectorAll('.placed-sticker').forEach(n => n.classList.toggle('editing', n === el));
+        document.querySelectorAll('.placed-sticker.editing').forEach(n => n.classList.toggle('editing', n === el));
+        el.classList.add('editing');
+
+        const pointerId = e.pointerId;
+        try { el.setPointerCapture(pointerId); } catch (_) {}
+
         const rect = hostEl.getBoundingClientRect();
         const startX = e.clientX, startY = e.clientY;
         const origX = item.x, origY = item.y;
+        let moved = false;
+        let finished = false;
 
         const onMove = ev => {
+          if (ev.pointerId !== pointerId) return;
+          const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+          if (dist > 4) moved = true;
+          if (!moved) return;
           const dx = ((ev.clientX - startX) / Math.max(1, rect.width)) * 100;
           const dy = ((ev.clientY - startY) / Math.max(1, rect.height)) * 100;
           item.x = Math.max(2, Math.min(98, Number((origX + dx).toFixed(2))));
           item.y = Math.max(1, Math.min(99, Number((origY + dy).toFixed(2))));
           el.style.left = `${item.x}%`;
           el.style.top = `${item.y}%`;
+          el.classList.toggle('near-top', item.y < 12);
         };
-        const onUp = async () => {
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          await onChanged();
+
+        const finishDrag = async ev => {
+          if (finished || (ev && ev.pointerId != null && ev.pointerId !== pointerId)) return;
+          finished = true;
+          try { el.releasePointerCapture(pointerId); } catch (_) {}
+          el.removeEventListener('pointermove', onMove);
+          el.removeEventListener('pointerup', finishDrag);
+          el.removeEventListener('pointercancel', finishDrag);
+          el.removeEventListener('lostpointercapture', finishDrag);
+
+          // 이미 선택된 스티커를 드래그 없이 제자리에서 톡 누르면 바로 내려놓기(선택 해제)
+          if (wasSelected && !moved) {
+            deselectAllStickers();
+            return;
+          }
+          if (moved) await onChanged();
         };
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
+
+        el.addEventListener('pointermove', onMove);
+        el.addEventListener('pointerup', finishDrag);
+        el.addEventListener('pointercancel', finishDrag);
+        el.addEventListener('lostpointercapture', finishDrag);
       });
     });
   }
@@ -1216,7 +1272,7 @@
           `).join('')}
         </div>
         <div class="small sub" style="padding:6px 12px 10px;border-top:.5px solid var(--sep)">
-          클릭하면 붙어요 · 붙은 스티커는 드래그로 옮기고 회전/크기 조절할 수 있어요
+          누르면 붙어요 · 옮긴 뒤 <b>✓</b> 또는 빈 화면을 터치하면 내려놓아져요
         </div>
       </div>
     `;
@@ -1243,18 +1299,42 @@
     });
   }
 
+  function computeVisibleSpawnY(hostEl) {
+    if (!hostEl) return 28;
+    const rect = hostEl.getBoundingClientRect();
+    if (rect.height <= 0) return 28;
+    // 현재 화면 가운데쯤에 해당하는 host 내부 Y 비율 계산
+    const targetClientY = window.innerHeight * 0.42;
+    const relY = ((targetClientY - rect.top) / rect.height) * 100;
+    return Math.max(6, Math.min(94, Number(relY.toFixed(2))));
+  }
+
   async function placeStickerToActiveTarget(stickerId, customSrc) {
     const def = K.findSticker(stickerId, state.customStickers);
+    const hostMap = {
+      reader: $('stickerCanvasHost'),
+      diary: $('diaryPageHost'),
+      quote: $('qsPreviewHost'),
+    };
+    const spawnY = computeVisibleSpawnY(hostMap[state.stickerTrayTarget]);
     const newSt = {
       id: 'st_' + P.uid(),
       stickerId,
       customSrc: customSrc || undefined,
-      x: Math.round(68 + (Math.random() * 18 - 9)),
-      y: Math.round(24 + (Math.random() * 34)),
+      x: Math.round(54 + (Math.random() * 18 - 9)),
+      y: spawnY,
       size: def?.defaultW || 72,
-      rot: Math.round(Math.random() * 14 - 7),
+      rot: Math.round(Math.random() * 12 - 6),
     };
     state.selectedStickerId = newSt.id;
+    const closeTrayOnMobile = () => {
+      if (isMobileViewport()) {
+        state.stickerTrayOpen = false;
+        $('popoverHost').innerHTML = '';
+      } else {
+        paintStickerTray();
+      }
+    };
 
     if (state.stickerTrayTarget === 'reader' && state.readingBookId) {
       const book = state.books.find(b => b.id === state.readingBookId);
@@ -1264,18 +1344,18 @@
       book.stickers.push(newSt);
       await S.saveBook(book);
       renderReader();
-      paintStickerTray();
+      closeTrayOnMobile();
     } else if (state.stickerTrayTarget === 'diary') {
       const entry = state.diaryMap.get(state.selDate) || createEmptyDiary(state.selDate);
       entry.stickers.push(newSt);
       state.diaryMap.set(state.selDate, entry);
       await S.saveDiaryEntry(entry);
       renderDiaryView();
-      paintStickerTray();
+      closeTrayOnMobile();
     } else if (state.stickerTrayTarget === 'quote') {
       state.quoteDraft.stickers.push(newSt);
       renderQuoteStudioView();
-      paintStickerTray();
+      closeTrayOnMobile();
     }
   }
 
@@ -2258,7 +2338,12 @@
       }
     });
 
-    // 빈 곳 클릭 시 팝오버 닫기
+    // 빈 곳 터치/클릭 시 선택된 스티커 내려놓기 & 팝오버 닫기
+    document.addEventListener('pointerdown', e => {
+      if (state.selectedStickerId && !e.target.closest('.placed-sticker') && !e.target.closest('#stTray')) {
+        deselectAllStickers();
+      }
+    });
     document.addEventListener('click', () => {
       if ($('popoverHost').innerHTML && !state.stickerTrayOpen) {
         closePopovers();
@@ -2354,7 +2439,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-6').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261226-7').then(reg => reg.update()).catch(() => {});
     }
   }
 

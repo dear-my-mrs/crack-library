@@ -1,17 +1,17 @@
-/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 오프라인 지원 Service Worker (v6) */
-const CACHE_NAME = 'crack-library-shell-v6';
+/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 오프라인 지원 Service Worker (v7) */
+const CACHE_NAME = 'crack-library-shell-v7';
 const ASSETS = [
   './',
   './index.html',
-  './mac.css?v=20261226-6',
-  './app.css?v=20261226-6',
-  './app.js?v=20261226-6',
-  './manifest.webmanifest?v=20261226-6',
+  './mac.css?v=20261226-7',
+  './app.css?v=20261226-7',
+  './app.js?v=20261226-7',
+  './manifest.webmanifest?v=20261226-7',
   './icons/icon.svg',
-  './lib/parser.js?v=20261226-6',
-  './lib/storage.js?v=20261226-6',
-  './lib/stickers.js?v=20261226-6',
-  './lib/standalone.js?v=20261226-6',
+  './lib/parser.js?v=20261226-7',
+  './lib/storage.js?v=20261226-7',
+  './lib/stickers.js?v=20261226-7',
+  './lib/standalone.js?v=20261226-7',
 ];
 
 self.addEventListener('install', e => {
