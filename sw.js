@@ -1,20 +1,20 @@
-/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 로컬 오프라인 지원 Service Worker (v13) */
-const CACHE_NAME = 'crack-library-shell-v13';
+/* 크랙 라이브러리 — 최신 버전 즉시 반영 & 로컬 오프라인 지원 Service Worker (v16) */
+const CACHE_NAME = 'crack-library-shell-v18';
 const ASSETS = [
   './',
   './index.html',
-  './mac.css?v=20261226-13',
-  './app.css?v=20261226-13',
-  './app.js?v=20261226-13',
-  './manifest.webmanifest?v=20261226-13',
-  './icons/icon.svg?v=20261226-13',
-  './icons/icon-192.png?v=20261226-13',
+  './mac.css?v=20261229-18',
+  './app.css?v=20261229-18',
+  './app.js?v=20261229-18',
+  './manifest.webmanifest?v=20261229-18',
+  './icons/icon.svg?v=20261229-18',
+  './icons/icon-192.png?v=20261229-18',
   './icons/icon-512.png',
-  './lib/parser.js?v=20261226-13',
-  './lib/storage.js?v=20261226-13',
-  './lib/stickers.js?v=20261226-13',
-  './lib/standalone.js?v=20261226-13',
-  './lib/qr-sync.js?v=20261226-13',
+  './lib/parser.js?v=20261229-18',
+  './lib/storage.js?v=20261229-18',
+  './lib/stickers.js?v=20261229-18',
+  './lib/standalone.js?v=20261229-18',
+  './lib/qr-sync.js?v=20261229-18',
 ];
 
 self.addEventListener('install', e => {
@@ -48,6 +48,15 @@ self.addEventListener('fetch', e => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: false }).then(m => m || caches.match(e.request, { ignoreSearch: true })))
+      .catch(async () => {
+        const exact = await caches.match(e.request, { ignoreSearch: false });
+        if (exact) return exact;
+        const loose = await caches.match(e.request, { ignoreSearch: true });
+        if (loose) return loose;
+        if (e.request.mode === 'navigate') {
+          return (await caches.match('./index.html', { ignoreSearch: true })) || caches.match('./', { ignoreSearch: true });
+        }
+        return undefined;
+      })
   );
 });

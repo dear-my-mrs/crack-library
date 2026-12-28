@@ -15,12 +15,62 @@
   let pagedResizeObserver = null;
   let currentPageStep = 0;
   let activeQrSession = null;
+  let qrCountdownTimer = 0;
+  let progressSaveTimer = 0;
+  let pendingProgressBook = null;
+  let libSearchTimer = 0;
+  let quoteDraftSaveTimer = 0;
+  let pendingInlineTarget = null;
+  let lastActiveInlineTarget = null;
 
   function closeActiveQrSession() {
+    clearInterval(qrCountdownTimer);
+    qrCountdownTimer = 0;
     if (activeQrSession) {
       try { activeQrSession.close(); } catch (_) {}
       activeQrSession = null;
     }
+  }
+
+  function flushPendingProgress() {
+    clearTimeout(progressSaveTimer);
+    progressSaveTimer = 0;
+    if (pendingProgressBook) {
+      const b = pendingProgressBook;
+      pendingProgressBook = null;
+      S.saveBookProgress(b).catch(() => {});
+    }
+  }
+
+  function scheduleProgressSave(book, ms = 550) {
+    pendingProgressBook = book;
+    clearTimeout(progressSaveTimer);
+    progressSaveTimer = setTimeout(() => {
+      progressSaveTimer = 0;
+      if (pendingProgressBook) {
+        const b = pendingProgressBook;
+        pendingProgressBook = null;
+        S.saveBookProgress(b).catch(() => {});
+      }
+    }, ms);
+  }
+
+  function isBookDone(b) {
+    return Boolean(b?.progress?.completed || (b?.progress?.ratio || 0) >= 0.98);
+  }
+
+  function isBookReading(b) {
+    return !isBookDone(b) && ((b?.progress?.ratio || 0) > 0 || Boolean(b?.progress?.lastReadAt));
+  }
+
+  function isDiaryEntryEmpty(ent) {
+    if (!ent) return true;
+    return !String(ent.title || '').trim() &&
+      !String(ent.content || '').trim() &&
+      !(ent.stamps && ent.stamps.length) &&
+      !(ent.bookIds && ent.bookIds.length) &&
+      !(ent.quotes && ent.quotes.length) &&
+      !(ent.stickers && ent.stickers.length);
   }
 
   function isRunningStandalone() {
@@ -77,14 +127,28 @@
     chapterIdx: 0,
     pagedIndex: 0,
     pagedTotal: 1,
+    pendingRestore: null,
+    sideWasCollapsedBeforeRead: null,
+    autoCollapsedSideForDrawer: false,
     drawerOpen: false,
     drawerTab: 'toc', // toc | hl | mem
     readerSearch: '',
+    rdSearchOpen: false,
+    rdSearchMatches: [],
+    rdSearchIdx: 0,
     aaOpen: false,
+    rdMoreOpen: false,
     stickerTrayOpen: false,
     stickerTrayTarget: 'reader', // reader | diary | quote
     stickerCat: 'all',
     selectedStickerId: null,
+
+    // 발췌 모아보기 필터 상태
+    scrapsFilter: {
+      query: '',
+      bookId: '',
+      color: 'all',
+    },
 
     // 다이어리 상태
     calYear: new Date().getFullYear(),
@@ -99,12 +163,21 @@
       dateLabel: fmtDotDate(new Date()),
       themeId: 'cream',
       align: 'left',
+      fontScale: 'medium',
+      showQuoteMark: true,
       stickers: [
         { id: 'qs_1', stickerId: 'tape_pink', x: 50, y: 5, size: 110, rot: -2 },
         { id: 'qs_2', stickerId: 'wax_rose', x: 89, y: 14, size: 54, rot: 8 },
       ],
     },
   };
+
+  function scheduleQuoteDraftSave() {
+    clearTimeout(quoteDraftSaveTimer);
+    quoteDraftSaveTimer = setTimeout(() => {
+      S.idb.setKv('quoteDraft', state.quoteDraft).catch(() => {});
+    }, 320);
+  }
 
   function fmtYmd(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -182,12 +255,13 @@
   // ---------- 사이드바 & 폴더 상태 갱신 ----------
   function updateSidebarCounts() {
     $('cntAll').textContent = state.books.length;
-    $('cntReading').textContent = state.books.filter(b => (b.progress?.ratio || 0) > 0 && (b.progress?.ratio || 0) < 0.98).length;
+    $('cntReading').textContent = state.books.filter(isBookReading).length;
+    if ($('cntDone')) $('cntDone').textContent = state.books.filter(isBookDone).length;
     $('cntFav').textContent = state.books.filter(b => b.favorite).length;
     let scrapCnt = 0;
     for (const b of state.books) scrapCnt += Object.keys(b.highlights || {}).length;
     $('cntScraps').textContent = scrapCnt;
-    $('cntDiary').textContent = state.diaryMap.size;
+    $('cntDiary').textContent = [...state.diaryMap.values()].filter(d => !isDiaryEntryEmpty(d)).length;
 
     // 태그 목록
     const tagCounts = new Map();
@@ -235,7 +309,7 @@
     $('app').classList.toggle('is-reading', Boolean(state.readingBookId));
     const bar = $('iosTabbar');
     if (!bar) return;
-    const isLibGroup = state.nav === 'all' || state.nav === 'reading' || state.nav === 'fav' || state.nav.startsWith('tag:');
+    const isLibGroup = state.nav === 'all' || state.nav === 'reading' || state.nav === 'done' || state.nav === 'fav' || state.nav.startsWith('tag:');
     bar.querySelectorAll('.ios-tab[data-ios-nav]').forEach(btn => {
       const target = btn.dataset.iosNav;
       const active = target === 'all' ? isLibGroup : state.nav === target;
@@ -244,9 +318,21 @@
   }
 
   function setNav(nav) {
+    flushPendingProgress();
     closePopovers();
+    if (pagedResizeObserver) { try { pagedResizeObserver.disconnect(); } catch (_) {} pagedResizeObserver = null; }
+    if (state.sideWasCollapsedBeforeRead !== null) {
+      setSideCollapsed(state.sideWasCollapsedBeforeRead);
+      state.sideWasCollapsedBeforeRead = null;
+    } else if (state.autoCollapsedSideForDrawer) {
+      setSideCollapsed(false);
+    }
+    state.autoCollapsedSideForDrawer = false;
     state.readingBookId = null;
     state.drawerOpen = false;
+    state.rdSearchOpen = false;
+    state.readerSearch = '';
+    state.rdSearchMatches = [];
     state.nav = nav;
     $('readerStage').hidden = true;
     $('mainView').hidden = false;
@@ -283,7 +369,7 @@
     const style = [
       `--cov-ink:${hasImg ? '#ffffff' : pal.ink}`,
       `--cov-font:${fontVar}`,
-      hasImg ? `background-image:url('${esc(resolvedImg)}')` : `background:${pal.bg}`,
+      hasImg ? `background-image:url('${P.safeCssUrl(resolvedImg)}')` : `background:${pal.bg}`,
     ].filter(Boolean).join(';');
 
     const cls = [
@@ -314,6 +400,7 @@
     const titles = {
       all: ['전체 도서', '크랙 채팅 로그를 웹소설 책으로 조판하고 표지·형광펜·다이어리로 소장해요'],
       reading: ['읽는 중', '읽던 위치가 저장된 책들이에요'],
+      done: ['완독', '마지막 장면까지 다 읽은 소장 도서예요'],
       fav: ['즐겨찾기', '별표로 아껴 둔 소장 도서예요'],
     };
     const isTag = state.nav.startsWith('tag:');
@@ -327,40 +414,143 @@
         <input id="libSearchInp" type="search" placeholder="제목 · 작가 · 본문 검색" value="${esc(state.searchQuery)}">
       </label>
       <select class="inp mac-only" id="libSortSel" aria-label="정렬">
-        <option value="recent" ${state.prefs.libSort === 'recent' ? 'selected' : ''}>최근 읽은/수정한 순</option>
-        <option value="added" ${state.prefs.libSort === 'added' ? 'selected' : ''}>최근 추가한 순</option>
+        <option value="recent" ${state.prefs.libSort === 'recent' ? 'selected' : ''}>최근 읽은 순</option>
+        <option value="added" ${state.prefs.libSort === 'added' ? 'selected' : ''}>최근 추가순</option>
         <option value="title" ${state.prefs.libSort === 'title' ? 'selected' : ''}>제목순</option>
-        <option value="length" ${state.prefs.libSort === 'length' ? 'selected' : ''}>분량 많은 순</option>
+        <option value="length" ${state.prefs.libSort === 'length' ? 'selected' : ''}>분량순</option>
       </select>
       <div class="seg mac-only" id="libViewSeg">
-        <button data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
-        <button data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
+        <button type="button" data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
+        <button type="button" data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
       </div>
-      <button class="btn ios-only" id="btnTbQrIos" title="1회성 암호화 QR 기기 전송">QR</button>
-      <button class="btn primary ios-only" id="btnTbImportIos">+ 추가</button>
-      <button class="btn mac-only" id="btnTbQr" title="동의 시에만 1회성 종단간 암호화 QR로 폰·태블릿에 전송">QR 전송</button>
-      <button class="btn primary mac-only" id="btnTbImport">파일 추가</button>
+      <button class="btn ios-only" id="btnTbQrIos" title="기기 간 QR 전송">기기 전송</button>
+      <button class="btn primary ios-only" id="btnTbImportIos">+ 책 추가</button>
+      <button class="btn mac-only" id="btnTbQr" title="폰 · 태블릿과 1회성 암호화 QR로 주고받기">
+        <svg viewBox="0 0 16 16"><rect x="2" y="2" width="4.5" height="4.5" rx=".8"/><rect x="9.5" y="2" width="4.5" height="4.5" rx=".8"/><rect x="2" y="9.5" width="4.5" height="4.5" rx=".8"/><path d="M9.5 9.5h2v2h-2zM12 12h2v2h-2zM9.5 13h1.5M13 9.5v1.5"/></svg>
+        기기 전송
+      </button>
+      <button class="btn primary mac-only" id="btnTbImport">+ 책 추가</button>
     `;
 
-    $('libSearchInp').oninput = e => { state.searchQuery = e.target.value; paintBooksList(); };
-    $('libSortSel').onchange = e => { state.prefs.libSort = e.target.value; savePrefs(); paintBooksList(); };
+    $('libSearchInp').oninput = e => {
+      state.searchQuery = e.target.value;
+      if ($('iosLibSearchInp') && $('iosLibSearchInp').value !== state.searchQuery) {
+        $('iosLibSearchInp').value = state.searchQuery;
+      }
+      clearTimeout(libSearchTimer);
+      libSearchTimer = setTimeout(paintBooksList, 90);
+    };
+    $('libSortSel').onchange = e => {
+      state.prefs.libSort = e.target.value;
+      if ($('iosLibSortSel')) $('iosLibSortSel').value = e.target.value;
+      savePrefs();
+      paintBooksList();
+    };
     $('libViewSeg').onclick = e => {
-      const v = e.target.dataset?.v; if (!v) return;
-      state.prefs.libView = v; savePrefs(); renderLibraryView();
+      const v = e.target.closest('button')?.dataset?.v;
+      if (!v) return;
+      state.prefs.libView = v;
+      savePrefs();
+      renderLibraryView();
     };
     $('btnTbQr').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbQrIos').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbImport').onclick = () => $('fileInput').click();
     $('btnTbImportIos').onclick = () => $('fileInput').click();
 
+    const view = $('mainView');
+    const allTags = [...new Set(state.books.flatMap(b => b.tags || []).filter(Boolean))];
+    const readingCnt = state.books.filter(isBookReading).length;
+    const doneCnt = state.books.filter(isBookDone).length;
+    const favCnt = state.books.filter(b => b.favorite).length;
+
+    const iosSubbar = `
+      <div class="ios-lib-subbar">
+        <label class="ios-search-box">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <input id="iosLibSearchInp" type="search" placeholder="제목 · 작가 · 본문 검색" value="${esc(state.searchQuery)}">
+        </label>
+        <div class="ios-pills-row" id="iosFilterPills">
+          <button type="button" class="ios-pill ${state.nav === 'all' ? 'on' : ''}" data-inav="all">전체 (${state.books.length})</button>
+          <button type="button" class="ios-pill ${state.nav === 'reading' ? 'on' : ''}" data-inav="reading">읽는 중 (${readingCnt})</button>
+          <button type="button" class="ios-pill ${state.nav === 'done' ? 'on' : ''}" data-inav="done">완독 (${doneCnt})</button>
+          <button type="button" class="ios-pill ${state.nav === 'fav' ? 'on' : ''}" data-inav="fav">★ 즐겨찾기 (${favCnt})</button>
+          ${allTags.map(tg => `<button type="button" class="ios-pill ${state.nav === 'tag:' + tg ? 'on' : ''}" data-inav="tag:${esc(tg)}">#${esc(tg)}</button>`).join('')}
+        </div>
+        <div class="ios-sort-row">
+          <select class="inp" id="iosLibSortSel" aria-label="정렬">
+            <option value="recent" ${state.prefs.libSort === 'recent' ? 'selected' : ''}>최근 읽은 순</option>
+            <option value="added" ${state.prefs.libSort === 'added' ? 'selected' : ''}>최근 추가순</option>
+            <option value="title" ${state.prefs.libSort === 'title' ? 'selected' : ''}>제목순</option>
+            <option value="length" ${state.prefs.libSort === 'length' ? 'selected' : ''}>분량순</option>
+          </select>
+          <div class="seg" id="iosLibViewSeg">
+            <button type="button" data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
+            <button type="button" data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const reconnectBanner = (!S.getFolderName() && state.folderStatus.state === 'needs-permission') ? `
+      <div class="lib-hero" style="border-left:3px solid var(--accent)">
+        <div class="lib-hero-txt">
+          <h2>내 컴퓨터 폴더 「${esc(state.folderStatus.name)}」 다시 연결하기</h2>
+          <p>브라우저를 새로 열었을 때는 한 번만 권한 확인을 눌러 주시면 내 폴더 자동 저장이 바로 이어져요.</p>
+        </div>
+        <div class="lib-hero-actions">
+          <button class="btn primary" id="btnReconnectNow">폴더 권한 허용하고 동기화</button>
+        </div>
+      </div>
+    ` : '';
+
+    view.innerHTML = `<div id="libHeaderHost">${iosSubbar}${reconnectBanner}</div><div id="libBooksHost"></div>`;
+
+    if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
+    if ($('iosLibSearchInp')) {
+      $('iosLibSearchInp').oninput = e => {
+        state.searchQuery = e.target.value;
+        if ($('libSearchInp') && $('libSearchInp').value !== state.searchQuery) {
+          $('libSearchInp').value = state.searchQuery;
+        }
+        clearTimeout(libSearchTimer);
+        libSearchTimer = setTimeout(paintBooksList, 90);
+      };
+    }
+    if ($('iosFilterPills')) {
+      $('iosFilterPills').onclick = e => {
+        const pill = e.target.closest('[data-inav]');
+        if (pill) setNav(pill.dataset.inav);
+      };
+    }
+    if ($('iosLibSortSel')) {
+      $('iosLibSortSel').onchange = e => {
+        state.prefs.libSort = e.target.value;
+        if ($('libSortSel')) $('libSortSel').value = e.target.value;
+        savePrefs();
+        paintBooksList();
+      };
+    }
+    if ($('iosLibViewSeg')) {
+      $('iosLibViewSeg').onclick = e => {
+        const v = e.target.closest('button')?.dataset?.v;
+        if (!v) return;
+        state.prefs.libView = v;
+        savePrefs();
+        renderLibraryView();
+      };
+    }
+
     paintBooksList();
   }
 
   function paintBooksList() {
-    const view = $('mainView');
+    const host = $('libBooksHost') || $('mainView');
+    if (!host) return;
     let list = [...state.books];
 
-    if (state.nav === 'reading') list = list.filter(b => (b.progress?.ratio || 0) > 0 && (b.progress?.ratio || 0) < 0.98);
+    if (state.nav === 'reading') list = list.filter(isBookReading);
+    else if (state.nav === 'done') list = list.filter(isBookDone);
     else if (state.nav === 'fav') list = list.filter(b => b.favorite);
     else if (state.nav.startsWith('tag:')) {
       const tg = state.nav.slice(4);
@@ -388,57 +578,56 @@
       return tb - ta;
     });
 
-    const allTags = [...new Set(state.books.flatMap(b => b.tags || []).filter(Boolean))];
-    const iosSubbar = `
-      <div class="ios-lib-subbar">
-        <label class="ios-search-box">
-          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-          <input id="iosLibSearchInp" type="search" placeholder="제목 · 작가 · 본문 검색" value="${esc(state.searchQuery)}">
-        </label>
-        <div class="ios-pills-row" id="iosFilterPills">
-          <button type="button" class="ios-pill ${state.nav === 'all' ? 'on' : ''}" data-inav="all">전체 (${state.books.length})</button>
-          <button type="button" class="ios-pill ${state.nav === 'reading' ? 'on' : ''}" data-inav="reading">읽는 중</button>
-          <button type="button" class="ios-pill ${state.nav === 'fav' ? 'on' : ''}" data-inav="fav">★ 즐겨찾기</button>
-          ${allTags.map(tg => `<button type="button" class="ios-pill ${state.nav === 'tag:' + tg ? 'on' : ''}" data-inav="tag:${esc(tg)}">#${esc(tg)}</button>`).join('')}
-        </div>
-      </div>
-    `;
-
-    const reconnectBanner = (!S.getFolderName() && state.folderStatus.state === 'needs-permission') ? `
-      <div class="lib-hero" style="border-left:3px solid var(--accent)">
-        <div class="lib-hero-txt">
-          <h2>내 컴퓨터 폴더 「${esc(state.folderStatus.name)}」 다시 연결하기</h2>
-          <p>브라우저를 새로 열었을 때는 한 번만 권한 확인을 눌러 주시면 내 폴더 자동 저장이 바로 이어져요.</p>
-        </div>
-        <div class="lib-hero-actions">
-          <button class="btn primary" id="btnReconnectNow">폴더 권한 허용하고 동기화</button>
-        </div>
-      </div>
-    ` : '';
-
     if (!list.length) {
-      view.innerHTML = iosSubbar + reconnectBanner + `
+      const emptyLabels = {
+        reading: ['아직 읽는 중인 책이 없어요', '서재에서 책을 펼쳐 읽기 시작하면 읽던 위치와 함께 여기에 모여서 보여요.'],
+        done: ['아직 완독한 책이 없어요', '마지막 회차 끝까지 읽거나 도서 메뉴(⋯)에서 완독으로 표시하면 여기에 보관돼요.'],
+        fav: ['아직 즐겨찾기한 책이 없어요', '책 표지 오른쪽 위의 ★ 별표를 누르면 아끼는 도서만 모아 볼 수 있어요.'],
+      };
+      const [emptyTitle, emptyDesc] = q
+        ? [`‘${state.searchQuery.trim()}’ 검색 결과가 없어요`, '다른 단어·대사·캐릭터 이름으로 찾아보거나 검색어를 지워 보세요.']
+        : (emptyLabels[state.nav] || ['아직 서재에 꽂힌 책이 없어요', '다운로드한 크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB · 분할 ZIP)을 선택하거나 화면에 끌어다 놓으면 바로 웹소설 책으로 조판해 드려요! (외부 서버 전송 0바이트 · 100% 내 기기 보관)']);
+
+      host.innerHTML = `
         <div class="empty-state">
           <div class="em-ico">
             <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 5.2C5.4 4.3 8 4.8 10 6.2c2-1.4 4.6-1.9 7.2-1v10.2c-2.6-.9-5.2-.4-7.2 1-2-1.4-4.6-1.9-7.2-1z"/><path d="M10 6.2v10.2"/></svg>
           </div>
-          <h3>${q ? '검색 결과가 없어요' : '아직 서재에 꽂힌 책이 없어요'}</h3>
-          <p>${q ? '다른 검색어로 찾아보시겠어요?' : '다운로드한 크랙 채팅 파일(TXT · JSON · MD · HTML · EPUB · 분할 ZIP)을 선택하거나 화면에 끌어다 놓으면 바로 웹소설 책으로 조판해 드려요! (외부 서버 전송 0바이트 · 100% 내 기기 보관)'}</p>
-          ${q ? '' : `
+          <h3>${esc(emptyTitle)}</h3>
+          <p>${esc(emptyDesc)}</p>
+          ${q ? `<button class="btn" id="btnClearLibSearch">검색어 지우기</button>` : (state.books.length ? `<button class="btn" id="btnGoAllBooks">전체 도서 보기</button>` : `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="btn primary big" id="btnEmptyImport">채팅 파일 불러오기</button>
               <button class="btn big" id="btnEmptyQr">QR · 코드로 다른 기기에서 받기</button>
               <button class="btn big mac-only pc-fs-only" id="btnEmptyFolder">내 PC 폴더 연결</button>
             </div>
-          `}
+          `)}
         </div>
       `;
-      bindBannerAndEmpty();
+      if ($('btnClearLibSearch')) {
+        $('btnClearLibSearch').onclick = () => {
+          state.searchQuery = '';
+          if ($('libSearchInp')) $('libSearchInp').value = '';
+          if ($('iosLibSearchInp')) $('iosLibSearchInp').value = '';
+          paintBooksList();
+        };
+      }
+      if ($('btnGoAllBooks')) $('btnGoAllBooks').onclick = () => setNav('all');
+      if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
+      if ($('btnEmptyQr')) $('btnEmptyQr').onclick = () => openQrSyncSheet({ mode: 'receive' });
+      if ($('btnEmptyFolder') && CAN_PICK_DIR) $('btnEmptyFolder').onclick = handleConnectFolder;
       return;
     }
 
+    const searchCountBanner = q ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;font-size:12.5px" class="sub">
+        <span>‘<b>${esc(state.searchQuery.trim())}</b>’ 검색 결과 <b>${list.length}</b>권</span>
+        <button type="button" class="link small" id="btnResetSearchInline">검색 초기화</button>
+      </div>
+    ` : '';
+
     if (state.prefs.libView === 'list') {
-      view.innerHTML = iosSubbar + reconnectBanner + `
+      host.innerHTML = searchCountBanner + `
         <div style="overflow-x:auto;border-radius:10px;box-shadow:var(--shadow-card)">
         <table class="books-table" style="box-shadow:none;min-width:580px">
           <thead>
@@ -446,7 +635,8 @@
           </thead>
           <tbody>
             ${list.map(b => {
-              const pct = Math.round((b.progress?.ratio || 0) * 100);
+              const done = isBookDone(b);
+              const pct = done ? 100 : Math.round((b.progress?.ratio || 0) * 100);
               return `
                 <tr data-bid="${esc(b.id)}">
                   <td>
@@ -460,14 +650,12 @@
                   </td>
                   <td class="sub">${esc(b.author || '—')}</td>
                   <td class="num sub">${b.stats?.turnCount || 0}턴 · ${((b.stats?.charCount || 0) / 1000).toFixed(1)}천 자</td>
-                  <td class="num sub">${pct}%</td>
+                  <td class="num ${done ? 'book-done-txt' : 'sub'}">${done ? '완독' : `${pct}%`}</td>
                   <td class="num sub">${fmtDotDate(b.progress?.lastReadAt || b.updatedAt)}</td>
-                  <td style="text-align:right">
+                  <td style="text-align:right;white-space:nowrap">
                     <button class="btn act-read">읽기</button>
                     <button class="btn act-cover">표지</button>
-                    <button class="btn act-qr">QR</button>
-                    <button class="btn act-html">소장본</button>
-                    <button class="btn danger act-del">삭제</button>
+                    <button class="btn act-more" title="소장본 · QR 전송 · 진도 · 삭제">⋯</button>
                   </td>
                 </tr>
               `;
@@ -477,20 +665,20 @@
         </div>
       `;
     } else {
-      view.innerHTML = iosSubbar + reconnectBanner + `
+      host.innerHTML = searchCountBanner + `
         <div class="books-grid">
           ${list.map(b => {
-            const pct = Math.round((b.progress?.ratio || 0) * 100);
+            const done = isBookDone(b);
+            const pct = done ? 100 : Math.round((b.progress?.ratio || 0) * 100);
             const hlCnt = Object.keys(b.highlights || {}).length;
             return `
               <article class="book-card" data-bid="${esc(b.id)}">
                 <div class="book-cover-wrap act-read">
-                  ${b.favorite ? `<span class="book-fav-pin" title="즐겨찾기">★</span>` : ''}
+                  <button type="button" class="book-fav-btn act-fav ${b.favorite ? 'is-fav' : ''}" title="${b.favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}" aria-label="즐겨찾기">${b.favorite ? '★' : '☆'}</button>
                   ${renderBookCoverArt(b)}
                   <div class="book-hover-bar">
                     <button type="button" class="act-read">읽기</button>
-                    <button type="button" class="act-cover">표지</button>
-                    <button type="button" class="act-more" title="소장본 · 관리">⋯</button>
+                    <button type="button" class="act-cover">표지 꾸미기</button>
                   </div>
                 </div>
                 <div class="book-meta">
@@ -500,9 +688,9 @@
                   </div>
                   <div class="book-info">
                     <span>${b.stats?.turnCount || 0}턴 · ${((b.stats?.charCount || 0) / 1000).toFixed(1)}천 자${hlCnt ? ` · ✎${hlCnt}` : ''}</span>
-                    <span class="num">${pct ? `${pct}%` : ''}</span>
+                    <span class="num ${done ? 'book-done-txt' : ''}">${done ? '완독' : (pct ? `${pct}%` : '')}</span>
                   </div>
-                  ${pct > 0 ? `<div class="book-prog"><i style="width:${pct}%"></i></div>` : ''}
+                  ${pct > 0 ? `<div class="book-prog ${done ? 'is-done' : ''}"><i style="width:${pct}%"></i></div>` : ''}
                 </div>
               </article>
             `;
@@ -511,12 +699,24 @@
       `;
     }
 
-    bindBannerAndEmpty();
-    view.querySelectorAll('[data-bid]').forEach(card => {
+    if ($('btnResetSearchInline')) {
+      $('btnResetSearchInline').onclick = () => {
+        state.searchQuery = '';
+        if ($('libSearchInp')) $('libSearchInp').value = '';
+        if ($('iosLibSearchInp')) $('iosLibSearchInp').value = '';
+        paintBooksList();
+      };
+    }
+
+    host.querySelectorAll('[data-bid]').forEach(card => {
       const bid = card.dataset.bid;
       const book = state.books.find(x => x.id === bid);
       if (!book) return;
-      card.querySelectorAll('.act-read').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openBookReader(bid); }));
+      card.querySelectorAll('.act-read').forEach(el => el.addEventListener('click', e => {
+        if (e.target.closest('.act-fav, .act-cover, .act-more')) return;
+        e.stopPropagation();
+        openBookReader(bid);
+      }));
       card.querySelectorAll('.act-cover').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openCoverStudio(book); }));
       card.querySelectorAll('.act-qr').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openQrSyncSheet({ mode: 'send', singleBook: book }); }));
       card.querySelectorAll('.act-html').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openStandaloneExportSheet(book); }));
@@ -524,49 +724,356 @@
         e.stopPropagation();
         book.favorite = !book.favorite;
         await S.saveBook(book);
-        renderMain();
+        updateSidebarCounts();
+        renderLibraryView();
       }));
       card.querySelectorAll('.act-del').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); confirmDeleteBook(book); }));
       card.querySelectorAll('.act-more').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); openBookDetailSheet(book); }));
     });
   }
 
-  function bindBannerAndEmpty() {
-    if ($('btnReconnectNow')) $('btnReconnectNow').onclick = handleReconnectFolder;
-    if ($('btnEmptyImport')) $('btnEmptyImport').onclick = () => $('fileInput').click();
-    if ($('btnEmptyQr')) $('btnEmptyQr').onclick = () => openQrSyncSheet({ mode: 'receive' });
-    if ($('btnEmptyFolder') && CAN_PICK_DIR) $('btnEmptyFolder').onclick = handleConnectFolder;
-    if ($('iosLibSearchInp')) {
-      $('iosLibSearchInp').oninput = e => {
-        state.searchQuery = e.target.value;
-        const pos = e.target.selectionStart;
-        paintBooksList();
-        const next = $('iosLibSearchInp');
-        if (next) { next.focus(); if (pos != null) next.setSelectionRange(pos, pos); }
-      };
+  // ---------- 2. 웹소설 리더 화면 ----------
+  function ensureReaderStageShell() {
+    const stage = $('readerStage');
+    if ($('readerBodyHost')) return;
+    stage.innerHTML = `
+      <div class="reader-top-prog"><i id="rdTopProgFill"></i></div>
+      <div class="rd-search-bar" id="rdSearchBar" hidden>
+        <input id="rdMobileSearchInp" class="ios-only" type="search" placeholder="책 전체 검색…">
+        <span class="num small sub" id="rdSearchMeta" style="white-space:nowrap">0건</span>
+        <button type="button" class="btn small" id="rdSearchPrev" title="이전 검색 결과 (Shift+Enter)" aria-label="이전 결과">▲</button>
+        <button type="button" class="btn small" id="rdSearchNext" title="다음 검색 결과 (Enter)" aria-label="다음 결과">▼</button>
+        <button type="button" class="tbtn icon small" id="rdSearchClose" title="검색 닫기" aria-label="검색 닫기">✕</button>
+      </div>
+      <div class="reader-body-host" id="readerBodyHost"></div>
+      <button type="button" class="rd-float-top" id="rdFloatTopBtn" hidden title="맨 위로 이동">↑ 맨 위</button>
+    `;
+
+    $('rdFloatTopBtn').onclick = () => {
+      $('readerScrollWrap')?.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    $('rdSearchPrev').onclick = () => {
+      const book = state.books.find(b => b.id === state.readingBookId);
+      if (book) stepReaderSearch(book, P.splitBookChapters(book, state.prefs.turnsPerChapter), -1);
+    };
+    $('rdSearchNext').onclick = () => {
+      const book = state.books.find(b => b.id === state.readingBookId);
+      if (book) stepReaderSearch(book, P.splitBookChapters(book, state.prefs.turnsPerChapter), 1);
+    };
+    $('rdSearchClose').onclick = () => {
+      clearReaderSearch();
+    };
+    $('rdMobileSearchInp').oninput = e => {
+      const book = state.books.find(b => b.id === state.readingBookId);
+      if (!book) return;
+      handleReaderSearchQueryChange(book, e.target.value);
+    };
+    $('rdMobileSearchInp').onkeydown = e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const book = state.books.find(b => b.id === state.readingBookId);
+        if (book) stepReaderSearch(book, P.splitBookChapters(book, state.prefs.turnsPerChapter), e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape') {
+        clearReaderSearch();
+      }
+    };
+  }
+
+  function clearReaderSearch() {
+    state.readerSearch = '';
+    state.rdSearchOpen = false;
+    state.rdSearchMatches = [];
+    state.rdSearchIdx = 0;
+    if ($('rdSearchInp')) $('rdSearchInp').value = '';
+    if ($('rdMobileSearchInp')) $('rdMobileSearchInp').value = '';
+    if ($('rdSearchBar')) $('rdSearchBar').hidden = true;
+    const book = state.books.find(b => b.id === state.readingBookId);
+    if (book) paintReaderStage(book, P.splitBookChapters(book, state.prefs.turnsPerChapter));
+  }
+
+  function collectBookSearchMatches(book, chapters, rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (!q) return [];
+    const out = [];
+    const isPara = b => b.type === 'p' || b.type === 'pipe_dlg';
+
+    for (let ci = 0; ci < chapters.length; ci++) {
+      const ch = chapters[ci];
+      for (const turn of ch.turns) {
+        const rawText = ((turn.user?.content || '') + '\n' + (turn.replies || []).map(r => r.content).join('\n')).toLowerCase();
+        if (!rawText.includes(q)) continue;
+
+        const rawU = turn.user ? P.parseMessageBlocks(turn.user.content, turn.user.images, 'user') : [];
+        let pCounter = state.prefs.userMode === 'hide' ? rawU.filter(isPara).length : 0;
+        const visU = state.prefs.userMode !== 'hide' ? rawU : [];
+        const repBlocks = [];
+        for (const r of (turn.replies || [])) {
+          repBlocks.push(...P.parseMessageBlocks(r.content, r.images, 'assistant'));
+        }
+
+        for (const b of [...visU, ...repBlocks]) {
+          if (b.type === 'illust' || b.type === 'hr') continue;
+          if (b.type === 'hud' && !state.prefs.showHud) continue;
+          const pKey = isPara(b) ? `${turn.id}:${pCounter++}` : null;
+          const txt = (b.type === 'pipe_dlg' ? `${b.speaker} ${b.text}` : (b.text || '')).toLowerCase();
+          if (txt.includes(q)) {
+            out.push({
+              chapterIdx: ci,
+              chapterTitle: ch.title,
+              turnNo: turn.no,
+              turnId: turn.id,
+              pKey,
+            });
+            if (out.length >= 500) return out;
+          }
+        }
+      }
     }
-    if ($('iosFilterPills')) {
-      $('iosFilterPills').onclick = e => {
-        const pill = e.target.closest('[data-inav]');
-        if (pill) setNav(pill.dataset.inav);
-      };
+    return out;
+  }
+
+  function syncReaderSearchBar() {
+    const bar = $('rdSearchBar');
+    const meta = $('rdSearchMeta');
+    if (!bar || !meta) return;
+    const q = state.readerSearch.trim();
+    const show = Boolean(state.rdSearchOpen || q);
+    bar.hidden = !show;
+    if (!show) return;
+    if ($('rdSearchInp') && $('rdSearchInp').value !== state.readerSearch) {
+      $('rdSearchInp').value = state.readerSearch;
+    }
+    if ($('rdMobileSearchInp') && $('rdMobileSearchInp').value !== state.readerSearch) {
+      $('rdMobileSearchInp').value = state.readerSearch;
+    }
+    if (!q) {
+      meta.textContent = '검색어 입력';
+      return;
+    }
+    const total = state.rdSearchMatches.length;
+    if (!total) {
+      meta.textContent = '일치 없음';
+      return;
+    }
+    const cur = state.rdSearchMatches[state.rdSearchIdx] || state.rdSearchMatches[0];
+    const loc = cur?.turnNo ? ` · ${cur.turnNo}턴` : (cur?.chapterTitle ? ` · ${cur.chapterTitle}` : '');
+    meta.textContent = `${state.rdSearchIdx + 1} / ${total}건${loc}`;
+  }
+
+  let rdSearchDebounce = 0;
+  function handleReaderSearchQueryChange(book, nextVal) {
+    state.readerSearch = nextVal;
+    const chapters = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+    clearTimeout(rdSearchDebounce);
+    rdSearchDebounce = setTimeout(() => {
+      state.rdSearchMatches = collectBookSearchMatches(book, chapters, state.readerSearch);
+      if (state.rdSearchMatches.length) {
+        const near = state.rdSearchMatches.findIndex(m => m.chapterIdx >= state.chapterIdx);
+        state.rdSearchIdx = near >= 0 ? near : 0;
+        const target = state.rdSearchMatches[state.rdSearchIdx];
+        if (target.chapterIdx !== state.chapterIdx) {
+          state.chapterIdx = target.chapterIdx;
+          state.pagedIndex = 0;
+          updateReaderToolbarSub(book, chapters);
+        }
+        paintReaderStage(book, chapters, { skipRestore: true });
+        syncReaderSearchBar();
+        requestAnimationFrame(() => focusSearchMatchTarget(chapters, target));
+      } else {
+        state.rdSearchIdx = 0;
+        paintReaderStage(book, chapters, { skipRestore: true });
+        syncReaderSearchBar();
+      }
+    }, 110);
+  }
+
+  function focusSearchMatchTarget(chapters, match) {
+    if (!match) return;
+    const stage = $('readerBodyHost');
+    if (!stage) return;
+    stage.querySelectorAll('.search-focus').forEach(n => n.classList.remove('search-focus'));
+    const el = (match.pKey && stage.querySelector(`[data-pkey="${CSS.escape ? CSS.escape(match.pKey) : match.pKey}"]`))
+      || (match.turnNo != null && stage.querySelector(`.novel-turn[data-turn-no="${match.turnNo}"]`));
+    if (!el) return;
+    focusReaderElement(el, chapters, { flashClass: 'search-focus', smooth: true });
+  }
+
+  function stepReaderSearch(book, chapters, delta) {
+    const q = state.readerSearch.trim();
+    if (!q) return;
+    if (!state.rdSearchMatches.length) {
+      state.rdSearchMatches = collectBookSearchMatches(book, chapters, q);
+    }
+    const total = state.rdSearchMatches.length;
+    if (!total) {
+      syncReaderSearchBar();
+      showToast('이 책에서 일치하는 검색어를 찾지 못했어요.');
+      return;
+    }
+    state.rdSearchIdx = (state.rdSearchIdx + delta + total) % total;
+    const target = state.rdSearchMatches[state.rdSearchIdx];
+    if (target.chapterIdx !== state.chapterIdx) {
+      state.chapterIdx = target.chapterIdx;
+      state.pagedIndex = 0;
+      updateReaderToolbarSub(book, chapters);
+      paintReaderStage(book, chapters, { skipRestore: true });
+    }
+    syncReaderSearchBar();
+    requestAnimationFrame(() => focusSearchMatchTarget(chapters, target));
+  }
+
+  function focusReaderElement(el, chapters, { flashClass = 'jump-flash', smooth = true } = {}) {
+    if (!el) return;
+    if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
+      updatePagedMetrics(chapters);
+      const cols = $('pagedCols');
+      if (cols && currentPageStep > 0) {
+        const relX = el.getBoundingClientRect().left - cols.getBoundingClientRect().left;
+        state.pagedIndex = Math.max(0, Math.min(state.pagedTotal - 1, Math.floor((relX + 8) / currentPageStep)));
+        updatePagedMetrics(chapters);
+        refreshPagedStickers();
+      }
+    } else {
+      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+    }
+    if (flashClass) {
+      el.classList.remove(flashClass);
+      void el.offsetWidth;
+      el.classList.add(flashClass);
+      setTimeout(() => el.classList.remove(flashClass), 1600);
     }
   }
 
-  // ---------- 2. 웹소설 리더 화면 ----------
-  function openBookReader(bookId, jumpChapter = null) {
+  function recordCurrentReaderProgress(book, chapters, { immediate = false } = {}) {
+    if (!book || !chapters?.length) return;
+    const isPaged = state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1';
+    let within = 0;
+    let activeTurnNo = chapters[state.chapterIdx]?.turns?.[0]?.no ?? 1;
+
+    if (isPaged) {
+      within = state.pagedTotal <= 1 ? 1 : (state.pagedIndex + 1) / Math.max(1, state.pagedTotal);
+      const turnIdx = Math.min(
+        chapters[state.chapterIdx].turns.length - 1,
+        Math.floor(((state.pagedIndex) / Math.max(1, state.pagedTotal)) * chapters[state.chapterIdx].turns.length)
+      );
+      activeTurnNo = chapters[state.chapterIdx]?.turns?.[Math.max(0, turnIdx)]?.no ?? activeTurnNo;
+    } else {
+      const wrap = $('readerScrollWrap');
+      if (wrap) {
+        const maxScroll = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+        if (maxScroll <= 36) within = 1;
+        else if (wrap.scrollTop >= maxScroll - 36) within = 1;
+        else within = Math.max(0.02, Math.min(0.97, wrap.scrollTop / maxScroll));
+
+        if ($('rdFloatTopBtn')) {
+          $('rdFloatTopBtn').hidden = wrap.scrollTop < 460 || state.stickerTrayOpen;
+        }
+
+        const probeY = wrap.getBoundingClientRect().top + Math.min(180, wrap.clientHeight * 0.35);
+        const turnNodes = wrap.querySelectorAll('.novel-turn[data-turn-no]');
+        for (const node of turnNodes) {
+          const r = node.getBoundingClientRect();
+          if (r.bottom >= probeY) {
+            const no = Number(node.dataset.turnNo);
+            if (Number.isFinite(no) && no > 0) activeTurnNo = no;
+            break;
+          }
+        }
+      } else {
+        within = 0.05;
+      }
+    }
+
+    if ($('rdTopProgFill')) {
+      $('rdTopProgFill').style.width = `${Math.max(2, Math.round(within * 100))}%`;
+    }
+
+    const totalTurns = Math.max(1, chapters.reduce((acc, c) => acc + c.turns.length, 0));
+    const beforeTurns = chapters.slice(0, state.chapterIdx).reduce((acc, c) => acc + c.turns.length, 0);
+    const curTurns = chapters[state.chapterIdx]?.turns?.length || 1;
+    const isLastChapter = state.chapterIdx >= chapters.length - 1;
+    const completed = Boolean(isLastChapter && within >= 0.98);
+    const overallRatio = completed
+      ? 1
+      : Math.min(0.97, Math.max(0.01, Number(((beforeTurns + curTurns * within) / totalTurns).toFixed(3))));
+
+    book.progress = {
+      chapter: state.chapterIdx,
+      turnNo: activeTurnNo,
+      scrollRatio: Number(within.toFixed(4)),
+      pagedIndex: state.pagedIndex,
+      turnsPerChapter: state.prefs.turnsPerChapter,
+      ratio: overallRatio,
+      completed,
+      lastReadAt: new Date().toISOString(),
+    };
+
+    if (immediate) {
+      pendingProgressBook = book;
+      flushPendingProgress();
+    } else {
+      scheduleProgressSave(book);
+    }
+  }
+
+  function updateReaderToolbarSub(book, chapters) {
+    const curCh = chapters[state.chapterIdx];
+    if (!curCh) return;
+    $('tbHeading').textContent = book.title;
+    $('tbSub').textContent = `${curCh.title}${curCh.subtitle ? ` · ${curCh.subtitle}` : ''} (${state.chapterIdx + 1} / ${chapters.length}화)`;
+  }
+
+  function openBookReader(bookId, jumpChapter = null, jumpTarget = null) {
     const book = state.books.find(b => b.id === bookId);
     if (!book) return;
+    flushPendingProgress();
     closePopovers();
+    if (!state.readingBookId && !isMobileViewport()) {
+      state.sideWasCollapsedBeforeRead = $('app').classList.contains('side-collapsed');
+      setSideCollapsed(true);
+    }
     state.readingBookId = bookId;
     const chapters = P.splitBookChapters(book, state.prefs.turnsPerChapter);
-    state.chapterIdx = jumpChapter != null ? jumpChapter : Math.min(book.progress?.chapter || 0, Math.max(0, chapters.length - 1));
-    state.pagedIndex = 0;
     state.readerSearch = '';
+    state.rdSearchOpen = false;
+    state.rdSearchMatches = [];
+    state.rdSearchIdx = 0;
+
+    if (jumpTarget?.pKey) {
+      const turnId = String(jumpTarget.pKey).split(':')[0];
+      const ci = chapters.findIndex(c => c.turns.some(t => t.id === turnId));
+      state.chapterIdx = Math.max(0, ci);
+      state.pagedIndex = 0;
+      state.pendingRestore = { pKey: jumpTarget.pKey, flash: true };
+    } else if (jumpTarget?.turnNo != null) {
+      const ci = chapters.findIndex(c => c.turns.some(t => t.no === jumpTarget.turnNo));
+      state.chapterIdx = Math.max(0, ci);
+      state.pagedIndex = 0;
+      state.pendingRestore = { turnNo: jumpTarget.turnNo, flash: true };
+    } else if (jumpChapter != null) {
+      state.chapterIdx = Math.max(0, Math.min(jumpChapter, Math.max(0, chapters.length - 1)));
+      state.pagedIndex = 0;
+      state.pendingRestore = null;
+    } else {
+      const prog = book.progress;
+      if (prog && prog.turnsPerChapter && prog.turnsPerChapter !== state.prefs.turnsPerChapter && prog.turnNo != null) {
+        const ci = chapters.findIndex(c => c.turns.some(t => t.no === prog.turnNo));
+        state.chapterIdx = ci >= 0 ? ci : Math.min(prog.chapter || 0, Math.max(0, chapters.length - 1));
+        state.pagedIndex = 0;
+        state.pendingRestore = { turnNo: prog.turnNo, flash: false };
+      } else {
+        state.chapterIdx = Math.min(prog?.chapter || 0, Math.max(0, chapters.length - 1));
+        state.pagedIndex = Math.max(0, prog?.pagedIndex || 0);
+        state.pendingRestore = (prog?.scrollRatio > 0.03 && prog?.scrollRatio < 0.99)
+          ? { scrollRatio: prog.scrollRatio }
+          : null;
+      }
+    }
 
     $('mainView').hidden = true;
     $('readerStage').hidden = false;
     $('btnBackToLib').hidden = false;
+    ensureReaderStageShell();
     syncIosTabbar();
     renderReader();
   }
@@ -583,53 +1090,81 @@
     const chapters = P.splitBookChapters(book, state.prefs.turnsPerChapter);
     if (!chapters.length) return;
     if (state.chapterIdx >= chapters.length) state.chapterIdx = chapters.length - 1;
-    const curCh = chapters[state.chapterIdx];
-
-    // 진도 저장
-    book.progress = {
-      chapter: state.chapterIdx,
-      ratio: Number(((state.chapterIdx + 1) / chapters.length).toFixed(3)),
-      lastReadAt: new Date().toISOString(),
-    };
-    S.saveBook(book);
-
-    $('tbHeading').textContent = book.title;
-    $('tbSub').textContent = `${curCh.title}${curCh.subtitle ? ` · ${curCh.subtitle}` : ''} (${state.chapterIdx + 1} / ${chapters.length}화)`;
+    ensureReaderStageShell();
+    updateReaderToolbarSub(book, chapters);
 
     $('tbTools').innerHTML = `
       <button class="tbtn ${state.drawerOpen ? 'on' : ''}" id="btnRdDrawer" title="목차 · 형광펜 · 장기기억">
         <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
         <span class="mac-only">목차</span>
       </button>
-      <label class="search mac-only" style="min-width:136px">
+      <label class="search mac-only" style="width:168px;min-width:130px">
         <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-        <input id="rdSearchInp" type="search" placeholder="책 안 검색" value="${esc(state.readerSearch)}">
+        <input id="rdSearchInp" type="search" placeholder="책 전체 검색" value="${esc(state.readerSearch)}">
       </label>
-      <button class="tbtn mac-only ${book.favorite ? 'on' : ''}" id="btnRdFav" title="즐겨찾기">${book.favorite ? '★' : '☆'}</button>
+      <button class="tbtn ios-only ${state.rdSearchOpen || state.readerSearch ? 'on' : ''}" id="btnRdSearchIos" title="책 안 검색" aria-label="책 안 검색">
+        <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      </button>
       <button class="tbtn ${state.stickerTrayOpen && state.stickerTrayTarget === 'reader' ? 'on' : ''}" id="btnRdSticker" title="페이지 여백에 다꾸 스티커·마스킹테이프 붙이기">
         <svg viewBox="0 0 16 16"><path d="M3 3.5h10v6.5L9.5 13H3z"/><path d="M9.5 13V9.5H13"/></svg>
-        <span class="mac-only">다꾸 스티커</span>
+        <span class="mac-only">스티커</span>
       </button>
       <button class="tbtn ${state.aaOpen ? 'on' : ''}" id="btnRdAa" title="글꼴 · 종이 색 · 책장 넘기기 · 내 채팅 표시 조판 설정">
         <span style="font-family:var(--font-serif);font-weight:700;font-size:14px">Aa</span>
         <span class="mac-only">조판</span>
       </button>
-      <button class="tbtn mac-only" id="btnRdCover" title="표지 꾸미기">표지</button>
-      <button class="tbtn mac-only" id="btnRdQr" title="1회성 암호화 QR로 폰·태블릿에 이 책 전송">QR 전송</button>
-      <button class="btn soft mac-only" id="btnRdExportHtml" title="인터넷 없이 평생 열리는 단독 소장본 HTML 파일로 저장">소장본 .html</button>
-      <button class="tbtn ios-only" id="btnRdMoreIos" title="검색 · 표지 · QR 전송 · 소장본" style="font-weight:700;font-size:16px">⋯</button>
+      <button class="tbtn mac-only ${book.favorite ? 'on' : ''}" id="btnRdFav" title="${book.favorite ? '즐겨찾기 해제' : '즐겨찾기'}">${book.favorite ? '★' : '☆'}</button>
+      <button class="tbtn ${state.rdMoreOpen ? 'on' : ''}" id="btnRdMore" title="표지 · 소장본 저장 · 기기 전송 · 도서 관리" aria-label="도서 더보기 메뉴" style="font-weight:700;font-size:15px;padding:4px 8px">⋯</button>
     `;
 
-    $('btnRdDrawer').onclick = e => { e.stopPropagation(); state.aaOpen = false; state.stickerTrayOpen = false; $('popoverHost').innerHTML = ''; state.drawerOpen = !state.drawerOpen; renderReader(); };
-    $('rdSearchInp').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
-    $('btnRdFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); renderReader(); };
+    $('btnRdDrawer').onclick = e => {
+      e.stopPropagation();
+      closePopovers();
+      state.drawerOpen = !state.drawerOpen;
+      if (state.drawerOpen && window.innerWidth > 860 && window.innerWidth <= 1180 && !$('app').classList.contains('side-collapsed')) {
+        state.autoCollapsedSideForDrawer = true;
+        setSideCollapsed(true);
+      } else if (!state.drawerOpen && state.autoCollapsedSideForDrawer) {
+        state.autoCollapsedSideForDrawer = false;
+        setSideCollapsed(false);
+      }
+      renderReader();
+    };
+    $('rdSearchInp').oninput = e => handleReaderSearchQueryChange(book, e.target.value);
+    $('rdSearchInp').onkeydown = e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        stepReaderSearch(book, P.splitBookChapters(book, state.prefs.turnsPerChapter), e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape' && state.readerSearch) {
+        e.stopPropagation();
+        clearReaderSearch();
+      }
+    };
+    $('btnRdSearchIos').onclick = e => {
+      e.stopPropagation();
+      if (state.rdSearchOpen || state.readerSearch) {
+        clearReaderSearch();
+      } else {
+        state.rdSearchOpen = true;
+        syncReaderSearchBar();
+        $('btnRdSearchIos')?.classList.add('on');
+        $('rdMobileSearchInp')?.focus();
+      }
+    };
+    $('btnRdFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); updateSidebarCounts(); renderReader(); };
     $('btnRdSticker').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleStickerTray('reader'); renderReader(); };
     $('btnRdAa').onclick = e => { e.stopPropagation(); state.drawerOpen = false; toggleAaPopover(); renderReader(); };
-    $('btnRdCover').onclick = () => openCoverStudio(book);
-    $('btnRdQr').onclick = () => openQrSyncSheet({ mode: 'send', singleBook: book });
-    $('btnRdExportHtml').onclick = () => openStandaloneExportSheet(book);
-    $('btnRdMoreIos').onclick = () => openIosReaderMenuSheet(book, chapters);
+    $('btnRdMore').onclick = e => {
+      e.stopPropagation();
+      if (isMobileViewport()) {
+        closePopovers();
+        openIosReaderMenuSheet(book, chapters);
+      } else {
+        toggleReaderMorePopover(book);
+      }
+    };
 
+    syncReaderSearchBar();
     paintReaderStage(book, chapters);
   }
 
@@ -670,36 +1205,299 @@
     `;
   }
 
-  function buildChapterBodyHtml(book, chapter) {
-    const q = state.readerSearch.trim().toLowerCase();
-    const parts = [];
+  // ---------- 노션식 본문 중간 삽화 삽입 · 이동 · 갤러리 · 캡션 편집 ----------
+  function parsePKeyAnchor(book, pKey, pos = 'after') {
+    const raw = String(pKey || '');
+    const sep = raw.lastIndexOf(':');
+    const turnId = sep >= 0 ? raw.slice(0, sep) : raw;
+    const pIdx = sep >= 0 ? (Number(raw.slice(sep + 1)) || 0) : 0;
+    const turn = (book?.turns || []).find(t => t.id === turnId);
+    return { turnId, turnNo: turn?.no ?? null, pIdx, pos };
+  }
 
-    if (state.chapterIdx === 0 && !q) {
+  function triggerInlineImagePicker(anchor) {
+    if (!anchor || !anchor.turnId) return;
+    pendingInlineTarget = anchor;
+    lastActiveInlineTarget = anchor;
+    $('inlineImgInput')?.click();
+  }
+
+  function findFallbackVisibleAnchor(book, chapter) {
+    if (lastActiveInlineTarget && chapter?.turns?.some(t => t.id === lastActiveInlineTarget.turnId)) {
+      return lastActiveInlineTarget;
+    }
+    const bodyHost = $('readerBodyHost');
+    if (bodyHost) {
+      const paras = [...bodyHost.querySelectorAll('.nv-p[data-pkey]')];
+      const midY = window.innerHeight * 0.45;
+      let best = paras[0] || null;
+      let bestDist = Infinity;
+      for (const p of paras) {
+        const r = p.getBoundingClientRect();
+        const dist = Math.abs((r.top + r.bottom) / 2 - midY);
+        if (dist < bestDist) { bestDist = dist; best = p; }
+      }
+      if (best?.dataset?.pkey) return parsePKeyAnchor(book, best.dataset.pkey, 'after');
+    }
+    const firstTurn = chapter?.turns?.[0];
+    return firstTurn ? { turnId: firstTurn.id, turnNo: firstTurn.no ?? null, pIdx: 0, pos: 'after' } : null;
+  }
+
+  function preserveReaderPositionAndRender(afterRenderCb) {
+    const prevScroll = $('readerScrollWrap') ? $('readerScrollWrap').scrollTop : null;
+    const prevPage = state.pagedIndex;
+    renderReader();
+    requestAnimationFrame(() => {
+      if (prevScroll != null && $('readerScrollWrap')) {
+        const wrap = $('readerScrollWrap');
+        const prevBeh = wrap.style.scrollBehavior;
+        wrap.style.scrollBehavior = 'auto';
+        wrap.scrollTop = prevScroll;
+        wrap.style.scrollBehavior = prevBeh;
+      } else {
+        state.pagedIndex = prevPage;
+        const book = state.books.find(b => b.id === state.readingBookId);
+        if (book) updatePagedMetrics(P.splitBookChapters(book, state.prefs.turnsPerChapter));
+      }
+      afterRenderCb?.();
+    });
+  }
+
+  async function insertImagesAtAnchor(book, fileList, anchor) {
+    const files = [...(fileList || [])].filter(f =>
+      f && (/^image\//i.test(f.type || '') || /\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(f.name || ''))
+    );
+    if (!files.length || !book || !anchor?.turnId) return;
+
+    if (!Array.isArray(book.insertedImages)) book.insertedImages = [];
+    if (!book.offlineImages) book.offlineImages = {};
+
+    const addedIds = [];
+    for (const f of files) {
+      try {
+        const dataUrl = await S.compressImageFile(f, { maxDim: 1440, quality: 0.88 });
+        if (!dataUrl) continue;
+        const insId = 'ins_' + P.uid();
+        const syntheticUrl = `https://crack-library.local/illust/${insId}.webp`;
+        book.offlineImages[syntheticUrl] = dataUrl;
+        book.insertedImages.push({
+          id: insId,
+          turnId: anchor.turnId,
+          turnNo: anchor.turnNo ?? null,
+          pIdx: Number.isFinite(Number(anchor.pIdx)) ? Number(anchor.pIdx) : 0,
+          pos: anchor.pos === 'before' ? 'before' : 'after',
+          url: syntheticUrl,
+          caption: '',
+          layout: 'grid',
+          size: '',
+          createdAt: new Date().toISOString(),
+        });
+        addedIds.push(insId);
+      } catch (err) {
+        console.warn('[크랙 라이브러리] 삽화 삽입 실패:', err);
+      }
+    }
+
+    if (!addedIds.length) {
+      showToast('이미지를 읽지 못했어요.');
+      return;
+    }
+
+    book.stats = {
+      ...(book.stats || {}),
+      imageCount: P.collectBookImages(book.turns, book.insertedImages).length,
+    };
+    await S.saveBook(book);
+    showToast(addedIds.length > 1 ? `본문에 삽화 ${addedIds.length}장을 나란히 넣었어요!` : '본문에 삽화를 끼워 넣었어요!');
+
+    preserveReaderPositionAndRender(() => {
+      const fig = $('readerBodyHost')?.querySelector(`.nv-illust[data-ins-id="${addedIds[0]}"]`);
+      if (fig) {
+        fig.classList.add('jump-flash');
+        setTimeout(() => fig.classList.remove('jump-flash'), 1500);
+      }
+    });
+  }
+
+  function getOrderedChapterSlots(chapter) {
+    const slots = [];
+    const isParaBlock = b => b.type === 'p' || b.type === 'pipe_dlg';
+    for (const turn of (chapter?.turns || [])) {
+      const rawU = turn.user ? P.parseMessageBlocks(turn.user.content, turn.user.images, 'user') : [];
+      const hiddenOffset = state.prefs.userMode === 'hide' ? rawU.filter(isParaBlock).length : 0;
+      const visU = state.prefs.userMode !== 'hide' ? rawU : [];
+      const rep = [];
+      for (const r of (turn.replies || [])) rep.push(...P.parseMessageBlocks(r.content, r.images, 'assistant'));
+      const visParas = [...visU, ...rep].filter(isParaBlock);
+      if (!visParas.length) {
+        slots.push({ turnId: turn.id, turnNo: turn.no ?? null, pIdx: hiddenOffset, pos: 'after' });
+        continue;
+      }
+      slots.push({ turnId: turn.id, turnNo: turn.no ?? null, pIdx: hiddenOffset, pos: 'before' });
+      for (let k = 0; k < visParas.length; k++) {
+        slots.push({ turnId: turn.id, turnNo: turn.no ?? null, pIdx: hiddenOffset + k, pos: 'after' });
+      }
+    }
+    return slots;
+  }
+
+  async function moveInsertedImage(book, chapter, insId, delta) {
+    const ins = (book.insertedImages || []).find(x => x.id === insId);
+    if (!ins || !chapter) return;
+    const slots = getOrderedChapterSlots(chapter);
+    if (!slots.length) return;
+    const allTurnIds = new Set((book.turns || []).map(t => t.id));
+    let curIdx = slots.findIndex(s =>
+      (s.turnId === ins.turnId || (!allTurnIds.has(ins.turnId) && ins.turnNo != null && s.turnNo === ins.turnNo)) &&
+      s.pIdx === (ins.pIdx ?? 0) &&
+      s.pos === (ins.pos || 'after')
+    );
+    if (curIdx < 0) {
+      curIdx = slots.findIndex(s => s.turnId === ins.turnId || s.turnNo === ins.turnNo);
+    }
+    const nextIdx = curIdx + delta;
+    if (nextIdx < 0 || nextIdx >= slots.length) {
+      showToast(delta < 0 ? '이 회차의 맨 위 위치예요.' : '이 회차의 맨 아래 위치예요.');
+      return;
+    }
+    const nextSlot = slots[nextIdx];
+    ins.turnId = nextSlot.turnId;
+    ins.turnNo = nextSlot.turnNo;
+    ins.pIdx = nextSlot.pIdx;
+    ins.pos = nextSlot.pos;
+    lastActiveInlineTarget = { ...nextSlot };
+    await S.saveBook(book);
+
+    preserveReaderPositionAndRender(() => {
+      const fig = $('readerBodyHost')?.querySelector(`.nv-illust[data-ins-id="${insId}"]`);
+      if (fig) {
+        const chapters = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+        const r = fig.getBoundingClientRect();
+        if (r.top < 70 || r.bottom > window.innerHeight - 40) {
+          focusReaderElement(fig, chapters, { flashClass: 'jump-flash', smooth: true });
+        } else {
+          fig.classList.add('jump-flash');
+          setTimeout(() => fig.classList.remove('jump-flash'), 1200);
+        }
+      }
+    });
+  }
+
+  async function deleteInsertedImage(book, insId) {
+    if (!Array.isArray(book.insertedImages)) return;
+    const idx = book.insertedImages.findIndex(x => x.id === insId);
+    if (idx < 0) return;
+    const [removed] = book.insertedImages.splice(idx, 1);
+    if (removed?.url && book.offlineImages?.[removed.url]) {
+      const stillUsed = book.cover?.imageUrl === removed.url || book.insertedImages.some(x => x.url === removed.url);
+      if (!stillUsed) delete book.offlineImages[removed.url];
+    }
+    book.stats = {
+      ...(book.stats || {}),
+      imageCount: P.collectBookImages(book.turns, book.insertedImages).length,
+    };
+    await S.saveBook(book);
+    showToast('끼워 넣은 삽화를 삭제했어요.');
+    preserveReaderPositionAndRender();
+  }
+
+  function renderInsertedImageGroupHtml(book, list) {
+    if (!list || !list.length || state.prefs.showImages === false) return '';
+    const isGrid = list.length >= 2 && list[0].layout !== 'stack';
+    const figHtml = ins => {
+      const rawUrl = ins.url || ins.dataUrl || '';
+      const src = resolveBookImg(book, rawUrl);
+      if (!src) return '';
+      const effSize = ins.size || state.prefs.imageSize || 'medium';
+      const sizeLabel = effSize === 'small' ? '작게' : effSize === 'full' ? '크게' : '보통';
+      const maxH = isGrid ? '360px' : (effSize === 'small' ? '260px' : effSize === 'full' ? '680px' : '440px');
+      const maxW = isGrid ? '100%' : (effSize === 'full' ? '100%' : effSize === 'small' ? '72%' : '92%');
+      return `
+        <figure class="nv-illust is-user-illust" data-ins-id="${esc(ins.id)}">
+          <div class="nv-illust-img-box">
+            <div class="nv-illust-tools">
+              <button type="button" data-ins-act="up" title="위 문단으로 옮기기">↑</button>
+              <button type="button" data-ins-act="down" title="아래 문단으로 옮기기">↓</button>
+              <button type="button" data-ins-act="add" title="같은 자리에 이미지 추가 (나란히 배치)">+ 추가</button>
+              ${list.length >= 2 ? `<button type="button" data-ins-act="layout" class="${isGrid ? 'on' : ''}" title="나란히 2열 / 세로 1열 전환">${isGrid ? '2열' : '1열'}</button>` : ''}
+              ${!isGrid ? `<button type="button" data-ins-act="cycleSize" title="클릭하여 삽화 크기 전환 (작게 → 보통 → 크게)">${sizeLabel}</button>` : ''}
+              <button type="button" data-ins-act="caption" title="캡션(설명) 달기">✎ 캡션</button>
+              <button type="button" class="del" data-ins-act="del" title="삽화 지우기">✕</button>
+            </div>
+            <img src="${esc(src)}" data-orig="${esc(rawUrl)}" data-ins-id="${esc(ins.id)}" loading="lazy" alt="${esc(ins.caption || '')}" style="max-height:${maxH};max-width:${maxW}">
+          </div>
+          <div id="insCapBox_${esc(ins.id)}">
+            ${ins.caption ? `<figcaption class="is-editable" data-ins-cap="${esc(ins.id)}" title="클릭하여 캡션 수정">${esc(ins.caption)}</figcaption>` : ''}
+          </div>
+        </figure>
+      `;
+    };
+    if (isGrid) return `<div class="nv-illust-grid">${list.map(figHtml).join('')}</div>`;
+    return list.map(figHtml).join('');
+  }
+
+  function renderInsertSeamHtml(turn, pIdx, pos) {
+    return `
+      <div class="nv-insert-seam" data-seam-tid="${esc(turn.id)}" data-seam-tno="${turn.no ?? ''}" data-seam-pidx="${pIdx}" data-seam-pos="${pos}">
+        <div class="nv-insert-seam-hit">
+          <button type="button" class="nv-seam-btn" tabindex="-1">+ 여기에 삽화 넣기</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildChapterBodyHtml(book, chapter) {
+    const q = state.readerSearch.trim();
+    const parts = [];
+    const isParaBlock = b => b.type === 'p' || b.type === 'pipe_dlg';
+    const allTurnIds = new Set((book.turns || []).map(t => t.id));
+
+    if (state.chapterIdx === 0) {
       const notice = buildPartialFileNoticeHtml(book);
       if (notice) parts.push(notice);
     }
 
     for (const turn of chapter.turns) {
-      if (q) {
-        const hay = ((turn.user?.content || '') + '\n' + (turn.replies || []).map(r => r.content).join('\n')).toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
+      const turnIns = (book.insertedImages || []).filter(it =>
+        it && (it.turnId === turn.id || (!allTurnIds.has(it.turnId) && it.turnNo != null && it.turnNo === turn.no))
+      );
+      const usedIns = new Set();
+      const takeInsertedHtml = (pi, pos) => {
+        const matched = turnIns.filter(it => !usedIns.has(it.id) && (it.pIdx ?? 0) === pi && (it.pos || 'after') === pos);
+        matched.forEach(it => usedIns.add(it.id));
+        return renderInsertedImageGroupHtml(book, matched);
+      };
 
-      const userBlocks = (turn.user && state.prefs.userMode !== 'hide')
+      const rawUserBlocks = turn.user
         ? P.parseMessageBlocks(turn.user.content, turn.user.images, 'user')
         : [];
+      const hiddenUserParaOffset = state.prefs.userMode === 'hide'
+        ? rawUserBlocks.filter(isParaBlock).length
+        : 0;
+      const userBlocks = state.prefs.userMode !== 'hide' ? rawUserBlocks : [];
       const replyBlocks = [];
       for (const r of (turn.replies || [])) {
         replyBlocks.push(...P.parseMessageBlocks(r.content, r.images, 'assistant'));
       }
 
-      let pCounter = 0;
+      let hiddenCarryIllustHtml = '';
+      if (state.prefs.userMode === 'hide' && hiddenUserParaOffset > 0) {
+        const hiddenIns = turnIns.filter(it => !usedIns.has(it.id) && (it.pIdx ?? 0) < hiddenUserParaOffset);
+        hiddenIns.forEach(it => usedIns.add(it.id));
+        hiddenCarryIllustHtml = renderInsertedImageGroupHtml(book, hiddenIns);
+      }
+
+      let pCounter = hiddenUserParaOffset;
+      let emittedFirstVisPara = false;
       const renderBlock = b => {
         if (b.type === 'hud') {
-          return state.prefs.showHud ? `<div class="nv-hud">${esc(b.text)}</div>` : '';
+          if (!state.prefs.showHud) return '';
+          const hudHtml = q ? P.highlightHtmlText(esc(b.text), q) : esc(b.text);
+          return `<div class="nv-hud">${hudHtml}</div>`;
         }
         if (b.type === 'speaker') {
-          return `<div class="nv-speaker"><span class="nv-sp-name">${esc(b.text)}</span></div>`;
+          const spHtml = q ? P.highlightHtmlText(esc(b.text), q) : esc(b.text);
+          return `<div class="nv-speaker"><span class="nv-sp-name">${spHtml}</span></div>`;
         }
         if (b.type === 'hr') {
           return `<hr class="nv-hr">`;
@@ -711,23 +1509,36 @@
           const maxW = state.prefs.imageSize === 'full' ? '100%' : state.prefs.imageSize === 'small' ? '72%' : '92%';
           return `<figure class="nv-illust"><img src="${esc(src)}" data-orig="${esc(b.url)}" loading="lazy" alt="${esc(b.alt || '')}" style="max-height:${maxH};max-width:${maxW}">${b.alt ? `<figcaption>${esc(b.alt)}</figcaption>` : ''}</figure>`;
         }
-        const pKey = `${turn.id}:${pCounter++}`;
+        const curPi = pCounter++;
+        const pKey = `${turn.id}:${curPi}`;
         const hl = book.highlights?.[pKey];
+        const topSeam = !emittedFirstVisPara ? renderInsertSeamHtml(turn, curPi, 'before') : '';
+        emittedFirstVisPara = true;
+        const beforeInsHtml = takeInsertedHtml(curPi, 'before');
+        const afterInsHtml = takeInsertedHtml(curPi, 'after');
+        const bottomSeam = renderInsertSeamHtml(turn, curPi, 'after');
+
         if (b.type === 'pipe_dlg') {
+          const spkNameHtml = q ? P.highlightHtmlText(esc(b.speaker), q) : esc(b.speaker);
+          const innerSpoken = P.formatNovelInline(b.text, { highlightDialogue: false, searchQuery: q });
           const spokenHtml = state.prefs.dialogueHl
-            ? `<span class="nv-dlg">${P.formatNovelInline(b.text, { highlightDialogue: false })}</span>`
-            : P.formatNovelInline(b.text, { highlightDialogue: false });
-          return `<p class="nv-p nv-pipe-dlg" data-pkey="${esc(pKey)}" data-speaker="${esc(b.speaker || '')}" ${hl?.color ? `data-hl="${esc(hl.color)}"` : ''}><span class="nv-sp-name">${esc(b.speaker)}</span><span class="nv-sp-bar">|</span><span class="nv-sp-line">${spokenHtml}</span></p>`
-            + (hl?.memo ? `<span class="nv-memo-note" data-pkey="${esc(pKey)}">✎ ${esc(hl.memo)}</span>` : '');
+            ? `<span class="nv-dlg">${innerSpoken}</span>`
+            : innerSpoken;
+          return topSeam + beforeInsHtml
+            + `<p class="nv-p nv-pipe-dlg" data-pkey="${esc(pKey)}" data-speaker="${esc(b.speaker || '')}" ${hl?.color ? `data-hl="${esc(hl.color)}"` : ''}><span class="nv-sp-name">${spkNameHtml}</span><span class="nv-sp-bar">|</span><span class="nv-sp-line">${spokenHtml}</span></p>`
+            + (hl?.memo ? `<span class="nv-memo-note" data-pkey="${esc(pKey)}" title="클릭하여 메모 수정">✎ ${esc(hl.memo)}</span>` : '')
+            + afterInsHtml + bottomSeam;
         }
         const cls = [
           'nv-p',
           b.isDialogue ? 'is-dialogue' : '',
           b.role === 'user' && state.prefs.userMode === 'subtle' ? 'is-user-subtle' : '',
         ].filter(Boolean).join(' ');
-        const formatted = P.formatNovelInline(b.text, { highlightDialogue: state.prefs.dialogueHl });
-        return `<p class="${cls}" data-pkey="${esc(pKey)}" data-speaker="${esc(b.speaker || '')}" ${hl?.color ? `data-hl="${esc(hl.color)}"` : ''}>${formatted}</p>`
-          + (hl?.memo ? `<span class="nv-memo-note" data-pkey="${esc(pKey)}">✎ ${esc(hl.memo)}</span>` : '');
+        const formatted = P.formatNovelInline(b.text, { highlightDialogue: state.prefs.dialogueHl, searchQuery: q });
+        return topSeam + beforeInsHtml
+          + `<p class="${cls}" data-pkey="${esc(pKey)}" data-speaker="${esc(b.speaker || '')}" ${hl?.color ? `data-hl="${esc(hl.color)}"` : ''}>${formatted}</p>`
+          + (hl?.memo ? `<span class="nv-memo-note" data-pkey="${esc(pKey)}" title="클릭하여 메모 수정">✎ ${esc(hl.memo)}</span>` : '')
+          + afterInsHtml + bottomSeam;
       };
 
       const turnLabel = turn.prologue ? '프롤로그' : (turn.no ? `${turn.no}턴` : '');
@@ -758,7 +1569,8 @@
       }
 
       const replySectionHtml = replyBlocks.map(renderBlock).filter(Boolean).join('');
-      const turnHtml = userSectionHtml + replySectionHtml;
+      const leftoverInsHtml = renderInsertedImageGroupHtml(book, turnIns.filter(it => !usedIns.has(it.id)));
+      const turnHtml = userSectionHtml + hiddenCarryIllustHtml + replySectionHtml + leftoverInsHtml;
 
       if (turnHtml) {
         parts.push(`<section class="novel-turn" data-turn-no="${turn.no ?? ''}">${turnHtml}</section>`);
@@ -766,15 +1578,25 @@
     }
 
     if (!parts.length) {
-      return `<p style="text-align:center;color:var(--paper-sub);padding:48px 0">이 회차에 일치하는 본문이 없어요.</p>`;
+      return `<p style="text-align:center;color:var(--paper-sub);padding:48px 0">표시할 본문이 없어요.</p>`;
     }
     return parts.join('');
   }
 
-  function paintReaderStage(book, chapters) {
+  function stickerBelongsToChapter(st, curCh, chapterIdx) {
+    if (st.anchorTurnNo != null && curCh?.turns?.length) {
+      return curCh.turns.some(t => t.no === st.anchorTurnNo);
+    }
+    return (st.chapter ?? 0) === chapterIdx;
+  }
+
+  function paintReaderStage(book, chapters, { skipRestore = false } = {}) {
     const stage = $('readerStage');
+    ensureReaderStageShell();
+    const bodyHost = $('readerBodyHost');
     stage.setAttribute('data-paper', state.prefs.paper);
     const curCh = chapters[state.chapterIdx];
+    if ($('rdFloatTopBtn')) $('rdFloatTopBtn').hidden = true;
 
     const drawerHtml = state.drawerOpen
       ? `<div class="ios-sheet-dim" id="drawerDim"></div>` + buildReaderDrawerHtml(book, chapters)
@@ -797,13 +1619,13 @@
     const bodyHtml = buildChapterBodyHtml(book, curCh);
     const isPaged = state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1';
     const chStickers = (book.stickers || []).filter(s =>
-      (s.chapter ?? 0) === state.chapterIdx &&
+      stickerBelongsToChapter(s, curCh, state.chapterIdx) &&
       (!isPaged || s.page == null || s.page === state.pagedIndex)
     );
 
-    if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
+    if (isPaged) {
       const colClass = state.prefs.layout === 'paged2' ? 'two-col' : 'one-col';
-      stage.innerHTML = `
+      bodyHost.innerHTML = `
         ${drawerHtml}
         <div class="reader-paged-wrap">
           <div class="book-spread ${colClass}" id="stickerCanvasHost">
@@ -834,6 +1656,8 @@
       if (pagedResizeObserver) { try { pagedResizeObserver.disconnect(); } catch (_) {} pagedResizeObserver = null; }
       requestAnimationFrame(() => {
         updatePagedMetrics(chapters);
+        applyPendingReaderRestore(book, chapters, skipRestore);
+        recordCurrentReaderProgress(book, chapters);
         const vp = $('pagedViewport');
         if (vp && typeof ResizeObserver === 'function') {
           pagedResizeObserver = new ResizeObserver(() => updatePagedMetrics(chapters));
@@ -842,7 +1666,7 @@
         document.fonts?.ready?.then(() => updatePagedMetrics(chapters)).catch(() => {});
       });
     } else {
-      stage.innerHTML = `
+      bodyHost.innerHTML = `
         ${drawerHtml}
         <div class="reader-scroll-wrap" id="readerScrollWrap">
           <article class="novel-paper" id="stickerCanvasHost">
@@ -859,9 +1683,43 @@
           </article>
         </div>
       `;
+      requestAnimationFrame(() => {
+        applyPendingReaderRestore(book, chapters, skipRestore);
+        recordCurrentReaderProgress(book, chapters);
+      });
     }
 
     bindReaderInteractions(book, chapters);
+  }
+
+  function applyPendingReaderRestore(book, chapters, skipRestore = false) {
+    if (skipRestore || !state.pendingRestore) return;
+    const restore = state.pendingRestore;
+    state.pendingRestore = null;
+    const bodyHost = $('readerBodyHost');
+    if (!bodyHost) return;
+
+    if (restore.pKey) {
+      const sel = CSS.escape ? `[data-pkey="${CSS.escape(restore.pKey)}"]` : `[data-pkey="${restore.pKey}"]`;
+      const el = bodyHost.querySelector(sel);
+      if (el) focusReaderElement(el, chapters, { flashClass: restore.flash ? 'jump-flash' : '', smooth: false });
+      return;
+    }
+    if (restore.turnNo != null) {
+      const el = bodyHost.querySelector(`.novel-turn[data-turn-no="${restore.turnNo}"]`);
+      if (el) focusReaderElement(el, chapters, { flashClass: restore.flash ? 'jump-flash' : '', smooth: false });
+      return;
+    }
+    if (restore.scrollRatio > 0 && $('readerScrollWrap')) {
+      const wrap = $('readerScrollWrap');
+      const maxScroll = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+      if (maxScroll > 0) {
+        const prevBehavior = wrap.style.scrollBehavior;
+        wrap.style.scrollBehavior = 'auto';
+        wrap.scrollTop = Math.round(maxScroll * restore.scrollRatio);
+        wrap.style.scrollBehavior = prevBehavior;
+      }
+    }
   }
 
   function updatePagedMetrics(chapters, { animate = false } = {}) {
@@ -912,8 +1770,10 @@
     const layer = $('readerStickerLayer');
     const host = $('stickerCanvasHost');
     if (!book || !layer || !host) return;
+    const chapters = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+    const curCh = chapters[state.chapterIdx];
     const chStickers = (book.stickers || []).filter(s =>
-      (s.chapter ?? 0) === state.chapterIdx &&
+      stickerBelongsToChapter(s, curCh, state.chapterIdx) &&
       (s.page == null || s.page === state.pagedIndex)
     );
     layer.innerHTML = renderPlacedStickersHtml(chStickers);
@@ -921,6 +1781,7 @@
   }
 
   function turnPage(delta, chapters) {
+    const book = state.books.find(b => b.id === state.readingBookId);
     const next = state.pagedIndex + delta;
     if (next < 0) {
       if (state.chapterIdx > 0) {
@@ -941,6 +1802,7 @@
     state.pagedIndex = next;
     updatePagedMetrics(chapters, { animate: true });
     refreshPagedStickers();
+    if (book) recordCurrentReaderProgress(book, chapters);
   }
 
   function jumpToTurnInBook(book, chapters, targetTurnNo) {
@@ -962,26 +1824,20 @@
     state.chapterIdx = chIdx;
     state.pagedIndex = 0;
     if (isMobileViewport()) state.drawerOpen = false;
+    state.pendingRestore = { turnNo: num, flash: true };
     renderReader();
+  }
 
-    requestAnimationFrame(() => {
-      const stage = $('readerStage');
-      const turnEl = stage?.querySelector(`.novel-turn[data-turn-no="${num}"]`);
-      if (!turnEl) return;
-      if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
-        updatePagedMetrics();
-        const cols = $('pagedCols');
-        if (cols && currentPageStep > 0) {
-          const relX = turnEl.getBoundingClientRect().left - cols.getBoundingClientRect().left;
-          state.pagedIndex = Math.max(0, Math.min(state.pagedTotal - 1, Math.floor((relX + 8) / currentPageStep)));
-          updatePagedMetrics();
-        }
-      } else {
-        turnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-      turnEl.classList.add('jump-flash');
-      setTimeout(() => turnEl.classList.remove('jump-flash'), 1500);
-    });
+  function jumpToPKeyInBook(book, chapters, pKey) {
+    if (!pKey) return;
+    const turnId = String(pKey).split(':')[0];
+    const chIdx = chapters.findIndex(c => c.turns.some(t => t.id === turnId));
+    if (chIdx < 0) return;
+    state.chapterIdx = chIdx;
+    state.pagedIndex = 0;
+    if (isMobileViewport()) state.drawerOpen = false;
+    state.pendingRestore = { pKey, flash: true };
+    renderReader();
   }
 
   function buildReaderDrawerHtml(book, chapters) {
@@ -990,6 +1846,7 @@
     const curUnit = Number(state.prefs.turnsPerChapter) || 20;
     const minNo = book.stats?.firstTurnNo || 1;
     const maxNo = book.stats?.lastTurnNo || book.stats?.turnCount || 1;
+    const colMap = { yellow: '#ffe066', pink: '#ff9ebb', mint: '#7ce0b8', purple: '#c8a2ff', blue: '#85c1ff' };
     let toolsHtml = '';
     let listHtml = '';
 
@@ -1020,9 +1877,10 @@
       `).join('');
     } else if (state.drawerTab === 'hl') {
       listHtml = hls.length ? hls.map(([k, v]) => `
-        <div class="group" style="margin-bottom:8px;padding:9px 11px;cursor:pointer" data-hl-jump="${esc(k)}">
-          <div class="small" style="display: -webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45">${esc(v.text || '')}</div>
+        <div class="group" style="margin-bottom:8px;padding:9px 11px;cursor:pointer;position:relative;border-left:3px solid ${colMap[v.color] || colMap.yellow}" data-hl-jump="${esc(k)}">
+          <div class="small" style="display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45;padding-right:18px">${esc(v.text || '')}</div>
           ${v.memo ? `<div class="small sub" style="margin-top:4px">✎ ${esc(v.memo)}</div>` : ''}
+          <button type="button" class="tbtn icon small" data-hl-del="${esc(k)}" title="형광펜 지우기" style="position:absolute;top:4px;right:4px;min-width:22px;min-height:22px;padding:2px">✕</button>
         </div>
       `).join('') : `<p class="sub small" style="padding:18px;text-align:center">본문 문단을 클릭하면 형광펜과 메모를 남길 수 있어요.</p>`;
     } else {
@@ -1036,9 +1894,9 @@
       <aside class="reader-drawer" id="readerDrawer">
         <div class="drawer-tabs">
           <div class="seg" style="width:100%">
-            <button style="flex:1" data-dtab="toc" class="${state.drawerTab === 'toc' ? 'on' : ''}">목차(${chapters.length}화)</button>
-            <button style="flex:1" data-dtab="hl" class="${state.drawerTab === 'hl' ? 'on' : ''}">형광펜(${hls.length})</button>
-            <button style="flex:1" data-dtab="mem" class="${state.drawerTab === 'mem' ? 'on' : ''}">기억</button>
+            <button type="button" style="flex:1" data-dtab="toc" class="${state.drawerTab === 'toc' ? 'on' : ''}">목차(${chapters.length}화)</button>
+            <button type="button" style="flex:1" data-dtab="hl" class="${state.drawerTab === 'hl' ? 'on' : ''}">형광펜(${hls.length})</button>
+            <button type="button" style="flex:1" data-dtab="mem" class="${state.drawerTab === 'mem' ? 'on' : ''}">기억</button>
           </div>
         </div>
         ${toolsHtml}
@@ -1049,13 +1907,26 @@
 
   function bindReaderInteractions(book, chapters) {
     const prevCh = $('btnPrevCh'), nextCh = $('btnNextCh');
-    if (prevCh) prevCh.onclick = () => { if (state.chapterIdx > 0) { state.chapterIdx--; state.pagedIndex = 0; renderReader(); $('readerScrollWrap')?.scrollTo(0, 0); } };
-    if (nextCh) nextCh.onclick = () => { if (state.chapterIdx < chapters.length - 1) { state.chapterIdx++; state.pagedIndex = 0; renderReader(); $('readerScrollWrap')?.scrollTo(0, 0); } };
+    if (prevCh) prevCh.onclick = () => { if (state.chapterIdx > 0) { state.chapterIdx--; state.pagedIndex = 0; state.pendingRestore = null; renderReader(); } };
+    if (nextCh) nextCh.onclick = () => { if (state.chapterIdx < chapters.length - 1) { state.chapterIdx++; state.pagedIndex = 0; state.pendingRestore = null; renderReader(); } };
 
     if ($('btnPrevPg')) $('btnPrevPg').onclick = () => turnPage(-1, chapters);
     if ($('btnNextPg')) $('btnNextPg').onclick = () => turnPage(1, chapters);
     if ($('pgPrevZone')) $('pgPrevZone').onclick = () => turnPage(-1, chapters);
     if ($('pgNextZone')) $('pgNextZone').onclick = () => turnPage(1, chapters);
+
+    // 스크롤 리더 실시간 진도 기록 & 맨 위로 버튼 표시
+    const scrollWrap = $('readerScrollWrap');
+    if (scrollWrap) {
+      let scrollRaf = 0;
+      scrollWrap.addEventListener('scroll', () => {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          recordCurrentReaderProgress(book, chapters);
+        });
+      }, { passive: true });
+    }
 
     // 모바일/태블릿 책장 모드 손가락 좌우 스와이프 넘기기 + 삽화 로드 시 쪽수 재계산
     const vp = $('pagedViewport');
@@ -1078,7 +1949,7 @@
         }
       }, { passive: true });
       vp.querySelectorAll('img').forEach(im => {
-        if (!im.complete) im.addEventListener('load', () => updatePagedMetrics(), { once: true });
+        if (!im.complete) im.addEventListener('load', () => updatePagedMetrics(chapters), { once: true });
       });
     }
 
@@ -1106,15 +1977,16 @@
       drawer.querySelectorAll('[data-dtab]').forEach(b => b.onclick = () => { state.drawerTab = b.dataset.dtab; renderReader(); });
       if ($('tocUnitSeg')) {
         $('tocUnitSeg').onclick = async e => {
-          const u = Number(e.target.dataset?.u);
+          const u = Number(e.target.closest('button')?.dataset?.u);
           if (!u) return;
-          const curFirstTurn = chapters[state.chapterIdx]?.turns?.[0]?.no || 1;
+          const curFirstTurn = book.progress?.turnNo || chapters[state.chapterIdx]?.turns?.[0]?.no || 1;
           state.prefs.turnsPerChapter = u;
           await savePrefs();
           const nextChs = P.splitBookChapters(book, u);
           const nextIdx = nextChs.findIndex(c => c.turns.some(t => t.no === curFirstTurn));
           state.chapterIdx = Math.max(0, nextIdx);
           state.pagedIndex = 0;
+          state.pendingRestore = { turnNo: curFirstTurn, flash: false };
           renderReader();
         };
       }
@@ -1127,24 +1999,29 @@
       drawer.querySelectorAll('[data-go-ch]').forEach(b => b.onclick = () => {
         state.chapterIdx = Number(b.dataset.goCh);
         state.pagedIndex = 0;
+        state.pendingRestore = null;
         if (isMobileViewport()) state.drawerOpen = false;
         renderReader();
       });
-      drawer.querySelectorAll('[data-hl-jump]').forEach(el => el.onclick = () => {
-        const turnId = el.dataset.hlJump.split(':')[0];
-        const chIdx = chapters.findIndex(c => c.turns.some(t => t.id === turnId));
-        if (chIdx >= 0) {
-          state.chapterIdx = chIdx;
-          state.pagedIndex = 0;
-          if (isMobileViewport()) state.drawerOpen = false;
+      drawer.querySelectorAll('[data-hl-jump]').forEach(el => el.onclick = e => {
+        if (e.target.closest('[data-hl-del]')) return;
+        jumpToPKeyInBook(book, chapters, el.dataset.hlJump);
+      });
+      drawer.querySelectorAll('[data-hl-del]').forEach(btn => btn.onclick = async e => {
+        e.stopPropagation();
+        const k = btn.dataset.hlDel;
+        if (book.highlights && k in book.highlights) {
+          delete book.highlights[k];
+          await S.saveBook(book);
+          updateSidebarCounts();
           renderReader();
         }
       });
     }
 
     // 문단 클릭 -> 스티커 편집 중이었으면 내려놓기만 하고 형광펜 창은 띄우지 않음
-    const stage = $('readerStage');
-    stage.querySelectorAll('.nv-p[data-pkey]').forEach(pEl => {
+    const bodyHost = $('readerBodyHost');
+    bodyHost.querySelectorAll('.nv-p[data-pkey]').forEach(pEl => {
       pEl.addEventListener('click', e => {
         if (state.selectedStickerId || Date.now() - lastStickerDeselectAt < 420) {
           deselectAllStickers();
@@ -1156,8 +2033,110 @@
       });
     });
 
+    // 메모 줄(✎ ...) 직접 클릭 시 바로 메모 수정 창 열기
+    bodyHost.querySelectorAll('.nv-memo-note[data-pkey]').forEach(memoEl => {
+      memoEl.addEventListener('click', e => {
+        if (state.selectedStickerId || Date.now() - lastStickerDeselectAt < 420) {
+          deselectAllStickers();
+          e.stopPropagation();
+          return;
+        }
+        e.stopPropagation();
+        const pKey = memoEl.dataset.pkey;
+        const pEl = bodyHost.querySelector(CSS.escape ? `.nv-p[data-pkey="${CSS.escape(pKey)}"]` : `.nv-p[data-pkey="${pKey}"]`);
+        if (pEl) openHighlightPopover(book, pEl, e.clientX, e.clientY, { openMemoImmediately: true });
+      });
+    });
+
+    // 문단 사이 노션식 [+ 여기에 삽화 넣기] 슬롯 바인딩
+    bodyHost.querySelectorAll('.nv-insert-seam').forEach(seamEl => {
+      const getAnchor = () => ({
+        turnId: seamEl.dataset.seamTid,
+        turnNo: seamEl.dataset.seamTno !== '' ? Number(seamEl.dataset.seamTno) : null,
+        pIdx: Number(seamEl.dataset.seamPidx) || 0,
+        pos: seamEl.dataset.seamPos || 'after',
+      });
+      seamEl.addEventListener('mouseenter', () => {
+        lastActiveInlineTarget = getAnchor();
+      });
+      const btn = seamEl.querySelector('.nv-seam-btn');
+      if (btn) {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          triggerInlineImagePicker(getAnchor());
+        });
+      }
+    });
+
+    // 끼워 넣은 본문 삽화 컨트롤(위/아래 이동 · 옆에 추가 · 2열/1열 · 크기 · 캡션 · 삭제)
+    const openInlineCaptionEditor = insId => {
+      const ins = (book.insertedImages || []).find(x => x.id === insId);
+      const capBox = $(`insCapBox_${insId}`);
+      if (!ins || !capBox) return;
+      capBox.innerHTML = `
+        <div style="display:inline-flex;align-items:center;gap:5px;margin-top:6px;max-width:100%">
+          <input class="inp small" id="insCapInp_${esc(insId)}" value="${esc(ins.caption || '')}" placeholder="삽화 설명(캡션) 입력… (비우면 숨김)" style="width:min(280px,68vw);font-family:var(--font)">
+          <button type="button" class="btn primary small" id="insCapSave_${esc(insId)}">저장</button>
+          <button type="button" class="btn small" id="insCapCancel_${esc(insId)}">취소</button>
+        </div>
+      `;
+      const inp = $(`insCapInp_${insId}`);
+      inp?.focus();
+      const saveCap = async () => {
+        ins.caption = inp.value.trim();
+        await S.saveBook(book);
+        preserveReaderPositionAndRender();
+      };
+      $(`insCapSave_${insId}`).onclick = e => { e.stopPropagation(); saveCap(); };
+      $(`insCapCancel_${insId}`).onclick = e => { e.stopPropagation(); preserveReaderPositionAndRender(); };
+      inp.onclick = e => e.stopPropagation();
+      inp.onkeydown = e => {
+        e.stopPropagation();
+        if (e.key === 'Enter') saveCap();
+        if (e.key === 'Escape') preserveReaderPositionAndRender();
+      };
+    };
+
+    bodyHost.querySelectorAll('.nv-illust.is-user-illust').forEach(figEl => {
+      const insId = figEl.dataset.insId;
+      const ins = (book.insertedImages || []).find(x => x.id === insId);
+      if (!ins) return;
+      figEl.querySelectorAll('[data-ins-act]').forEach(btn => {
+        btn.addEventListener('click', async e => {
+          e.stopPropagation();
+          const act = btn.dataset.insAct;
+          const curCh = chapters[state.chapterIdx];
+          if (act === 'up') return moveInsertedImage(book, curCh, insId, -1);
+          if (act === 'down') return moveInsertedImage(book, curCh, insId, 1);
+          if (act === 'add') return triggerInlineImagePicker({ turnId: ins.turnId, turnNo: ins.turnNo, pIdx: ins.pIdx ?? 0, pos: ins.pos || 'after' });
+          if (act === 'layout') {
+            const sibs = (book.insertedImages || []).filter(x => x.turnId === ins.turnId && (x.pIdx ?? 0) === (ins.pIdx ?? 0) && (x.pos || 'after') === (ins.pos || 'after'));
+            const nextLayout = sibs[0]?.layout === 'stack' ? 'grid' : 'stack';
+            sibs.forEach(s => { s.layout = nextLayout; });
+            await S.saveBook(book);
+            return preserveReaderPositionAndRender();
+          }
+          if (act === 'cycleSize') {
+            const cur = ins.size || state.prefs.imageSize || 'medium';
+            ins.size = cur === 'small' ? 'medium' : cur === 'full' ? 'small' : 'full';
+            await S.saveBook(book);
+            return preserveReaderPositionAndRender();
+          }
+          if (act === 'caption') return openInlineCaptionEditor(insId);
+          if (act === 'del') return deleteInsertedImage(book, insId);
+        });
+      });
+    });
+
+    bodyHost.querySelectorAll('[data-ins-cap]').forEach(capEl => {
+      capEl.addEventListener('click', e => {
+        e.stopPropagation();
+        openInlineCaptionEditor(capEl.dataset.insCap);
+      });
+    });
+
     // 삽화 클릭 -> 스티커 편집 중이었으면 내려놓기만 하고 확대 창은 띄우지 않음
-    stage.querySelectorAll('.nv-illust img').forEach(img => {
+    bodyHost.querySelectorAll('.nv-illust img').forEach(img => {
       img.addEventListener('click', e => {
         if (state.selectedStickerId || Date.now() - lastStickerDeselectAt < 420) {
           deselectAllStickers();
@@ -1165,7 +2144,7 @@
           return;
         }
         e.stopPropagation();
-        openImageLightbox(book, img.src, img.dataset.orig || img.src);
+        openImageLightbox(book, img.src, img.dataset.orig || img.src, img.dataset.insId || null);
       });
     });
 
@@ -1176,33 +2155,75 @@
   }
 
   // ---------- 형광펜 · 메모 · 발췌 팝오버 ----------
-  function openHighlightPopover(book, pEl, cx, cy) {
+  function openHighlightPopover(book, pEl, cx, cy, { openMemoImmediately = false } = {}) {
+    // 열려 있던 Aa 조판 또는 다꾸 스티커 상태 정리 (바깥 클릭 닫힘 먹통 방지)
+    state.aaOpen = false;
+    state.stickerTrayOpen = false;
+    $('btnRdAa')?.classList.remove('on');
+    $('btnRdSticker')?.classList.remove('on');
+
     const pKey = pEl.dataset.pkey;
+    lastActiveInlineTarget = parsePKeyAnchor(book, pKey, 'after');
     const speaker = pEl.dataset.speaker || '';
     const plain = pEl.innerText.trim();
+    let selectedQuote = '';
+    try {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && pEl.contains(sel.anchorNode)) {
+        const s = sel.toString().trim();
+        if (s) selectedQuote = s;
+      }
+    } catch (_) {}
+    const excerptText = selectedQuote || plain;
     const cur = book.highlights?.[pKey] || null;
     const host = $('popoverHost');
 
-    const top = Math.max(58, Math.min(window.innerHeight - 120, cy - 52));
-    const left = Math.max(14, Math.min(window.innerWidth - 340, cx - 150));
+    let anchorY = cy;
+    try {
+      const sel = window.getSelection();
+      if (selectedQuote && sel && sel.rangeCount) {
+        const r = sel.getRangeAt(0).getBoundingClientRect();
+        if (r.top > 0) anchorY = r.top;
+      }
+    } catch (_) {}
+
+    const initTop = Math.max(56, Math.min(window.innerHeight - 90, anchorY - 50));
+    const initLeft = Math.max(12, Math.min(window.innerWidth - 360, cx - 160));
 
     host.innerHTML = `
-      <div class="hl-popover" id="hlPop" style="top:${top}px;left:${left}px">
-        <button class="hl-dot" data-col="yellow" style="background:#ffe066" title="노랑 형광펜"></button>
-        <button class="hl-dot" data-col="pink" style="background:#ff9ebb" title="분홍 형광펜"></button>
-        <button class="hl-dot" data-col="mint" style="background:#7ce0b8" title="민트 형광펜"></button>
-        <button class="hl-dot" data-col="purple" style="background:#c8a2ff" title="라벤더 형광펜"></button>
-        <button class="hl-dot" data-col="blue" style="background:#85c1ff" title="하늘 형광펜"></button>
-        ${cur ? `<button class="tbtn small" id="hlClear" title="형광펜 지우기">✕</button>` : ''}
+      <div class="hl-popover" id="hlPop" style="top:${initTop}px;left:${initLeft}px">
+        <button type="button" class="hl-dot" data-col="yellow" style="background:#ffe066" title="노랑 형광펜"></button>
+        <button type="button" class="hl-dot" data-col="pink" style="background:#ff9ebb" title="분홍 형광펜"></button>
+        <button type="button" class="hl-dot" data-col="mint" style="background:#7ce0b8" title="민트 형광펜"></button>
+        <button type="button" class="hl-dot" data-col="purple" style="background:#c8a2ff" title="라벤더 형광펜"></button>
+        <button type="button" class="hl-dot" data-col="blue" style="background:#85c1ff" title="하늘 형광펜"></button>
+        ${cur ? `<button type="button" class="tbtn small" id="hlClear" title="형광펜 지우기">✕</button>` : ''}
         <span style="width:1px;height:16px;background:var(--sep-strong)"></span>
-        <button class="tbtn small" id="hlMemoBtn">✎ 메모</button>
-        <button class="tbtn small" id="hlQuoteBtn">🎴 카드</button>
-        <button class="tbtn small" id="hlDiaryBtn" title="오늘 다이어리에 이 문장 담기">📅 일기</button>
+        <button type="button" class="tbtn small" id="hlCopyBtn" title="${selectedQuote ? '드래그한 문장 복사' : '문단 복사'}">복사</button>
+        <button type="button" class="tbtn small" id="hlMemoBtn">✎ 메모</button>
+        <button type="button" class="tbtn small" id="hlIllustBtn" title="이 문단 아래에 내 이미지(삽화) 끼워 넣기 · Ctrl+V 붙여넣기도 가능">🖼️ 삽화</button>
+        <button type="button" class="tbtn small" id="hlQuoteBtn" title="${selectedQuote ? '드래그한 문장으로 발췌 카드 만들기' : '발췌 카드 만들기'}">🎴 카드</button>
+        <button type="button" class="tbtn small" id="hlDiaryBtn" title="오늘 다이어리에 이 문장 담기">📅 일기</button>
       </div>
     `;
 
     const pop = $('hlPop');
     pop.onclick = e => e.stopPropagation();
+    pop.querySelectorAll('button').forEach(b => {
+      b.addEventListener('mousedown', e => {
+        if (b.tagName === 'BUTTON') e.preventDefault();
+      });
+    });
+
+    // 실제 팝오버 크기를 재서 오른쪽/아래쪽 화면 밖으로 잘리지 않게 보정
+    requestAnimationFrame(() => {
+      if (!pop.isConnected) return;
+      const pr = pop.getBoundingClientRect();
+      const clampedLeft = Math.max(10, Math.min(window.innerWidth - pr.width - 10, initLeft));
+      const clampedTop = Math.max(54, Math.min(window.innerHeight - pr.height - 12, initTop));
+      pop.style.left = `${clampedLeft}px`;
+      pop.style.top = `${clampedTop}px`;
+    });
 
     pop.querySelectorAll('[data-col]').forEach(btn => {
       btn.onclick = async () => {
@@ -1226,44 +2247,78 @@
         delete book.highlights[pKey];
         pEl.removeAttribute('data-hl');
         await S.saveBook(book);
+        updateSidebarCounts();
         host.innerHTML = '';
         renderReader();
       };
     }
 
-    $('hlMemoBtn').onclick = () => {
+    $('hlCopyBtn').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(excerptText);
+        showToast(selectedQuote ? '선택한 문장을 복사했어요!' : '문단을 클립보드에 복사했어요!');
+      } catch (_) {}
+      host.innerHTML = '';
+    };
+
+    const showMemoEditor = () => {
       const prevMemo = cur?.memo || '';
       pop.innerHTML = `
-        <input class="inp" id="hlMemoInp" placeholder="여백 감상 메모 적기…" value="${esc(prevMemo)}" style="width:210px">
-        <button class="btn primary" id="hlMemoSave">저장</button>
+        <input class="inp" id="hlMemoInp" placeholder="여백 감상 메모 적기…" value="${esc(prevMemo)}" style="width:206px">
+        <button type="button" class="btn primary small" id="hlMemoSave">저장</button>
+        <button type="button" class="btn small" id="hlMemoCancel">취소</button>
       `;
       const inp = $('hlMemoInp');
       inp.focus();
       const saveFn = async () => {
         if (!book.highlights) book.highlights = {};
-        book.highlights[pKey] = {
-          color: cur?.color || 'yellow',
-          memo: inp.value.trim(),
-          text: plain,
-          speaker,
-          createdAt: new Date().toISOString(),
-        };
+        const nextMemo = inp.value.trim();
+        if (!nextMemo && !cur?.color) {
+          delete book.highlights[pKey];
+        } else {
+          book.highlights[pKey] = {
+            color: cur?.color || 'yellow',
+            memo: nextMemo,
+            text: plain,
+            speaker,
+            createdAt: cur?.createdAt || new Date().toISOString(),
+          };
+        }
         await S.saveBook(book);
+        updateSidebarCounts();
         host.innerHTML = '';
         renderReader();
       };
       $('hlMemoSave').onclick = saveFn;
-      inp.onkeydown = e => { if (e.key === 'Enter') saveFn(); if (e.key === 'Escape') host.innerHTML = ''; };
+      $('hlMemoCancel').onclick = () => { host.innerHTML = ''; };
+      inp.onkeydown = e => {
+        if (e.key === 'Enter') saveFn();
+        if (e.key === 'Escape') { e.stopPropagation(); host.innerHTML = ''; }
+      };
     };
+
+    $('hlMemoBtn').onclick = showMemoEditor;
+    if ($('hlIllustBtn')) {
+      $('hlIllustBtn').onclick = () => {
+        const anchor = parsePKeyAnchor(book, pKey, 'after');
+        host.innerHTML = '';
+        triggerInlineImagePicker(anchor);
+      };
+    }
+    if (openMemoImmediately) {
+      showMemoEditor();
+      return;
+    }
 
     $('hlQuoteBtn').onclick = () => {
       state.quoteDraft = {
         ...state.quoteDraft,
-        quote: plain,
+        quote: excerptText,
         speaker: speaker || '',
         bookTitle: book.title,
         dateLabel: fmtDotDate(new Date()),
       };
+      scheduleQuoteDraftSave();
       host.innerHTML = '';
       setNav('quoteStudio');
     };
@@ -1272,19 +2327,51 @@
       const today = fmtYmd(new Date());
       const entry = state.diaryMap.get(today) || createEmptyDiary(today);
       if (!entry.bookIds.includes(book.id)) entry.bookIds.push(book.id);
-      entry.quotes.push({ bookId: book.id, bookTitle: book.title, speaker, text: plain.slice(0, 260) });
+      entry.quotes.push({ bookId: book.id, bookTitle: book.title, speaker, text: excerptText.slice(0, 320) });
       state.diaryMap.set(today, entry);
       await S.saveDiaryEntry(entry);
+      updateSidebarCounts();
       host.innerHTML = '';
       showToast('오늘의 플레이 다이어리에 문장을 스크랩했어요!');
     };
   }
 
-  // ---------- 조판 설정 팝오버 (Aa) ----------
+  // ---------- 조판 설정 팝오버 (Aa) & 리더 더보기 메뉴 (⋯) ----------
+  function toggleReaderMorePopover(book) {
+    const willOpen = !state.rdMoreOpen;
+    closePopovers();
+    if (!willOpen) return;
+    state.rdMoreOpen = true;
+    $('btnRdMore')?.classList.add('on');
+    $('popoverHost').innerHTML = `
+      <div class="rd-more-popover" id="rdMorePop">
+        <button type="button" class="rd-menu-item" id="rdMenuCover">
+          <span>표지 · 도서 정보 꾸미기</span>
+        </button>
+        <button type="button" class="rd-menu-item" id="rdMenuHtml">
+          <span>단독 소장본 (.html) 저장</span>
+        </button>
+        <button type="button" class="rd-menu-item" id="rdMenuQr">
+          <span>기기 전송 (암호화 QR)</span>
+        </button>
+        <div class="rd-menu-sep"></div>
+        <button type="button" class="rd-menu-item" id="rdMenuDetail">
+          <span>삽화 박제 · 진도 · 도서 관리…</span>
+        </button>
+      </div>
+    `;
+    $('rdMorePop').onclick = e => e.stopPropagation();
+    $('rdMenuCover').onclick = () => { closePopovers(); openCoverStudio(book); };
+    $('rdMenuHtml').onclick = () => { closePopovers(); openStandaloneExportSheet(book); };
+    $('rdMenuQr').onclick = () => { closePopovers(); openQrSyncSheet({ mode: 'send', singleBook: book }); };
+    $('rdMenuDetail').onclick = () => { closePopovers(); openBookDetailSheet(book); };
+  }
+
   function toggleAaPopover() {
-    state.aaOpen = !state.aaOpen;
-    if (!state.aaOpen) { $('popoverHost').innerHTML = ''; renderReader(); return; }
-    state.stickerTrayOpen = false;
+    const willOpen = !state.aaOpen;
+    closePopovers();
+    if (!willOpen) { renderReader(); return; }
+    state.aaOpen = true;
     paintAaPopover();
   }
 
@@ -1299,19 +2386,19 @@
         <div class="aa-row">
           <span class="small sub">보기 방식</span>
           <div class="seg" id="aaLayout">
-            <button data-v="scroll" class="${p.layout === 'scroll' ? 'on' : ''}">스크롤</button>
-            <button data-v="paged2" class="${p.layout === 'paged2' ? 'on' : ''}">양면 책장</button>
-            <button data-v="paged1" class="${p.layout === 'paged1' ? 'on' : ''}">단면 책장</button>
+            <button type="button" data-v="scroll" class="${p.layout === 'scroll' ? 'on' : ''}">스크롤</button>
+            <button type="button" data-v="paged2" class="${p.layout === 'paged2' ? 'on' : ''}">양면 책장</button>
+            <button type="button" data-v="paged1" class="${p.layout === 'paged1' ? 'on' : ''}">단면 책장</button>
           </div>
         </div>
         <div class="aa-row">
           <span class="small sub">종이 색</span>
           <div class="paper-chips" id="aaPaper">
-            <button class="paper-chip ${p.paper === 'white' ? 'on' : ''}" data-p="white" style="background:#ffffff" title="맥 화이트"></button>
-            <button class="paper-chip ${p.paper === 'cream' ? 'on' : ''}" data-p="cream" style="background:#fbf8f1" title="따뜻한 미색 종이"></button>
-            <button class="paper-chip ${p.paper === 'sepia' ? 'on' : ''}" data-p="sepia" style="background:#f3ead8" title="세피아"></button>
-            <button class="paper-chip ${p.paper === 'dark' ? 'on' : ''}" data-p="dark" style="background:#242427" title="맥 다크"></button>
-            <button class="paper-chip ${p.paper === 'oled' ? 'on' : ''}" data-p="oled" style="background:#0f0f10" title="칠흑 밤독서"></button>
+            <button type="button" class="paper-chip ${p.paper === 'white' ? 'on' : ''}" data-p="white" style="background:#ffffff" title="맥 화이트"></button>
+            <button type="button" class="paper-chip ${p.paper === 'cream' ? 'on' : ''}" data-p="cream" style="background:#fbf8f1" title="따뜻한 미색 종이"></button>
+            <button type="button" class="paper-chip ${p.paper === 'sepia' ? 'on' : ''}" data-p="sepia" style="background:#f3ead8" title="세피아"></button>
+            <button type="button" class="paper-chip ${p.paper === 'dark' ? 'on' : ''}" data-p="dark" style="background:#242427" title="맥 다크"></button>
+            <button type="button" class="paper-chip ${p.paper === 'oled' ? 'on' : ''}" data-p="oled" style="background:#0f0f10" title="칠흑 밤독서"></button>
           </div>
         </div>
         <div class="aa-row">
@@ -1326,9 +2413,9 @@
         <div class="aa-row">
           <span class="small sub">글자 크기</span>
           <div style="display:flex;align-items:center;gap:8px">
-            <button class="btn" id="aaSm">A−</button>
-            <span class="num small" style="min-width:38px;text-align:center">${p.size}px</span>
-            <button class="btn" id="aaLg">A+</button>
+            <button type="button" class="btn" id="aaSm">A−</button>
+            <span class="num small" id="aaSizeVal" style="min-width:38px;text-align:center">${p.size}px</span>
+            <button type="button" class="btn" id="aaLg">A+</button>
           </div>
         </div>
         <div class="aa-row">
@@ -1338,10 +2425,10 @@
         <div class="aa-row">
           <span class="small sub">내 채팅(나)</span>
           <div class="seg" id="aaUser">
-            <button data-u="card" class="${p.userMode === 'card' ? 'on' : ''}" title="내가 보낸 채팅을 박스로 또렷하게 구분해요">박스</button>
-            <button data-u="subtle" class="${p.userMode === 'subtle' ? 'on' : ''}" title="왼쪽에 구분선으로 표시해요">선</button>
-            <button data-u="blend" class="${p.userMode === 'blend' ? 'on' : ''}" title="내 대사·지문을 소설 문단으로 자연스럽게 이어 줘요">합본</button>
-            <button data-u="hide" class="${p.userMode === 'hide' ? 'on' : ''}" title="AI 서술만 읽어요">숨김</button>
+            <button type="button" data-u="card" class="${p.userMode === 'card' ? 'on' : ''}" title="내가 보낸 채팅을 박스로 또렷하게 구분해요">박스</button>
+            <button type="button" data-u="subtle" class="${p.userMode === 'subtle' ? 'on' : ''}" title="왼쪽에 구분선으로 표시해요">선</button>
+            <button type="button" data-u="blend" class="${p.userMode === 'blend' ? 'on' : ''}" title="내 대사·지문을 소설 문단으로 자연스럽게 이어 줘요">합본</button>
+            <button type="button" data-u="hide" class="${p.userMode === 'hide' ? 'on' : ''}" title="AI 서술만 읽어요">숨김</button>
           </div>
         </div>
         <div class="aa-row">
@@ -1360,9 +2447,9 @@
           <span class="small sub">채팅 삽화 이미지</span>
           <div style="display:flex;align-items:center;gap:6px">
             <div class="seg" id="aaImgSize">
-              <button data-is="small" class="${p.imageSize === 'small' ? 'on' : ''}">작게</button>
-              <button data-is="medium" class="${(p.imageSize || 'medium') === 'medium' ? 'on' : ''}">보통</button>
-              <button data-is="full" class="${p.imageSize === 'full' ? 'on' : ''}">크게</button>
+              <button type="button" data-is="small" class="${p.imageSize === 'small' ? 'on' : ''}">작게</button>
+              <button type="button" data-is="medium" class="${(p.imageSize || 'medium') === 'medium' ? 'on' : ''}">보통</button>
+              <button type="button" data-is="full" class="${p.imageSize === 'full' ? 'on' : ''}">크게</button>
             </div>
             <input type="checkbox" class="switch" id="aaShowImg" ${p.showImages !== false ? 'checked' : ''}>
           </div>
@@ -1389,20 +2476,58 @@
     $('aaCloseBtn').onclick = () => closePopovers();
     const apply = async () => { await savePrefs(); renderReader(); paintAaPopover(); };
 
-    $('aaLayout').onclick = e => { const v = e.target.dataset?.v; if (v) { p.layout = v; state.pagedIndex = 0; apply(); } };
-    $('aaPaper').onclick = e => { const v = e.target.dataset?.p; if (v) { p.paper = v; apply(); } };
+    const applyLiveCssVar = (varName, val) => {
+      $('novelBody')?.style.setProperty(varName, val);
+      $('pagedCols')?.style.setProperty(varName, val);
+      if (p.layout === 'paged2' || p.layout === 'paged1') {
+        const book = state.books.find(b => b.id === state.readingBookId);
+        if (book) updatePagedMetrics(P.splitBookChapters(book, p.turnsPerChapter));
+      }
+    };
+
+    $('aaLayout').onclick = e => { const v = e.target.closest('button')?.dataset?.v; if (v) { p.layout = v; state.pagedIndex = 0; apply(); } };
+    $('aaPaper').onclick = e => { const v = e.target.closest('button')?.dataset?.p; if (v) { p.paper = v; apply(); } };
     $('aaFont').onchange = e => { p.font = e.target.value; apply(); };
-    $('aaSm').onclick = () => { p.size = Math.max(13.5, Number((p.size - 0.5).toFixed(1))); apply(); };
-    $('aaLg').onclick = () => { p.size = Math.min(26, Number((p.size + 0.5).toFixed(1))); apply(); };
-    $('aaLh').oninput = e => { p.lineHeight = Number(e.target.value); savePrefs(); renderReader(); };
-    $('aaUser').onclick = e => { const v = e.target.dataset?.u; if (v) { p.userMode = v; apply(); } };
+    $('aaSm').onclick = () => {
+      p.size = Math.max(13.5, Number((p.size - 0.5).toFixed(1)));
+      if ($('aaSizeVal')) $('aaSizeVal').textContent = `${p.size}px`;
+      applyLiveCssVar('--novel-size', `${p.size}px`);
+      savePrefs();
+    };
+    $('aaLg').onclick = () => {
+      p.size = Math.min(26, Number((p.size + 0.5).toFixed(1)));
+      if ($('aaSizeVal')) $('aaSizeVal').textContent = `${p.size}px`;
+      applyLiveCssVar('--novel-size', `${p.size}px`);
+      savePrefs();
+    };
+    $('aaLh').oninput = e => {
+      p.lineHeight = Number(e.target.value);
+      applyLiveCssVar('--novel-lh', String(p.lineHeight));
+      savePrefs();
+    };
+    $('aaUser').onclick = e => { const v = e.target.closest('button')?.dataset?.u; if (v) { p.userMode = v; apply(); } };
     $('aaTurnNo').onchange = e => { p.showTurnNo = e.target.checked; apply(); };
     $('aaDlg').onchange = e => { p.dialogueHl = e.target.checked; apply(); };
     $('aaIndent').onchange = e => { p.indent = e.target.checked; apply(); };
     $('aaShowImg').onchange = e => { p.showImages = e.target.checked; apply(); };
-    $('aaImgSize').onclick = e => { const v = e.target.dataset?.is; if (v) { p.imageSize = v; p.showImages = true; apply(); } };
+    $('aaImgSize').onclick = e => { const v = e.target.closest('button')?.dataset?.is; if (v) { p.imageSize = v; p.showImages = true; apply(); } };
     $('aaHud').onchange = e => { p.showHud = e.target.checked; apply(); };
-    $('aaChSize').onchange = e => { p.turnsPerChapter = Number(e.target.value); state.chapterIdx = 0; apply(); };
+    $('aaChSize').onchange = async e => {
+      const book = state.books.find(b => b.id === state.readingBookId);
+      const oldChs = book ? P.splitBookChapters(book, p.turnsPerChapter) : [];
+      const curTurn = book?.progress?.turnNo || oldChs[state.chapterIdx]?.turns?.[0]?.no || 1;
+      p.turnsPerChapter = Number(e.target.value);
+      if (book) {
+        const nextChs = P.splitBookChapters(book, p.turnsPerChapter);
+        const nextIdx = nextChs.findIndex(c => c.turns.some(t => t.no === curTurn));
+        state.chapterIdx = Math.max(0, nextIdx);
+        state.pagedIndex = 0;
+        state.pendingRestore = { turnNo: curTurn, flash: false };
+      } else {
+        state.chapterIdx = 0;
+      }
+      await apply();
+    };
   }
 
   // ---------- 다꾸 스티커 트레이 & 드래그 앤 드롭 배치 ----------
@@ -1592,7 +2717,7 @@
     tray.onclick = e => e.stopPropagation();
     $('btnCloseTray').onclick = () => closePopovers();
     $('btnAddCustomSticker').onclick = () => $('stickerUploadInput').click();
-    $('stCatSeg').onclick = e => { const c = e.target.dataset?.c; if (c) { state.stickerCat = c; paintStickerTray(); } };
+    $('stCatSeg').onclick = e => { const c = e.target.closest('button')?.dataset?.c; if (c) { state.stickerCat = c; paintStickerTray(); } };
 
     tray.querySelectorAll('[data-pick]').forEach(btn => {
       btn.onclick = () => placeStickerToActiveTarget(btn.dataset.pick, null);
@@ -1650,7 +2775,9 @@
     if (state.stickerTrayTarget === 'reader' && state.readingBookId) {
       const book = state.books.find(b => b.id === state.readingBookId);
       if (!book) return;
+      const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
       newSt.chapter = state.chapterIdx;
+      newSt.anchorTurnNo = chs[state.chapterIdx]?.turns?.[0]?.no ?? null;
       if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
         newSt.page = state.pagedIndex;
       }
@@ -1668,6 +2795,7 @@
       closeTrayOnMobile();
     } else if (state.stickerTrayTarget === 'quote') {
       state.quoteDraft.stickers.push(newSt);
+      scheduleQuoteDraftSave();
       renderQuoteStudioView();
       closeTrayOnMobile();
     }
@@ -1676,20 +2804,19 @@
   // ---------- 3. 발췌 · 형광펜 모아보기 화면 ----------
   function renderScrapsView() {
     $('tbHeading').textContent = '발췌 · 형광펜';
-    $('tbSub').textContent = '책에서 밑줄 그어 둔 문장과 여백 감상 메모를 한눈에 모아 봐요';
+    $('tbSub').textContent = '책에서 밑줄 그어 둔 문장과 여백 감상 메모를 색상·도서별로 모아 보고 바로 본문으로 이동해요';
     $('tbTools').innerHTML = `<button class="btn primary" id="btnGoQuoteMaker">새 발췌 카드 만들기</button>`;
     $('btnGoQuoteMaker').onclick = () => setNav('quoteStudio');
 
-    const items = [];
+    const allItems = [];
     for (const b of state.books) {
       for (const [pKey, hl] of Object.entries(b.highlights || {})) {
-        items.push({ book: b, pKey, hl });
+        allItems.push({ book: b, pKey, hl });
       }
     }
-    items.sort((a, b) => new Date(b.hl.createdAt || 0) - new Date(a.hl.createdAt || 0));
 
     const view = $('mainView');
-    if (!items.length) {
+    if (!allItems.length) {
       view.innerHTML = `
         <div class="empty-state">
           <h3>아직 밑줄 그은 문장이 없어요</h3>
@@ -1699,37 +2826,132 @@
       return;
     }
 
-    const colMap = { yellow: '#ffe066', pink: '#ff9ebb', mint: '#7ce0b8', purple: '#c8a2ff', blue: '#85c1ff' };
+    const booksWithHl = state.books.filter(b => Object.keys(b.highlights || {}).length > 0);
+    if (state.scrapsFilter.bookId && !booksWithHl.some(b => b.id === state.scrapsFilter.bookId)) {
+      state.scrapsFilter.bookId = '';
+    }
+    const f = state.scrapsFilter;
+
     view.innerHTML = `
+      <div class="scraps-filter-bar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:220px">
+          <label class="search" style="min-width:190px;flex:1;max-width:300px">
+            <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+            <input id="scrapsSearchInp" type="search" placeholder="발췌 문장 · 메모 · 화자 검색" value="${esc(f.query)}">
+          </label>
+          <select class="inp" id="scrapsBookSel" aria-label="도서 필터">
+            <option value="">전체 도서 (${allItems.length})</option>
+            ${booksWithHl.map(b => `<option value="${esc(b.id)}" ${f.bookId === b.id ? 'selected' : ''}>${esc(b.title)} (${Object.keys(b.highlights || {}).length})</option>`).join('')}
+          </select>
+        </div>
+        <div class="scraps-color-chips" id="scrapsColChips">
+          <button type="button" class="btn small ${f.color === 'all' ? 'primary' : ''}" data-scol="all">전체 색</button>
+          <button type="button" class="scraps-col-btn ${f.color === 'yellow' ? 'on' : ''}" data-scol="yellow" style="background:#ffe066" title="노랑"></button>
+          <button type="button" class="scraps-col-btn ${f.color === 'pink' ? 'on' : ''}" data-scol="pink" style="background:#ff9ebb" title="분홍"></button>
+          <button type="button" class="scraps-col-btn ${f.color === 'mint' ? 'on' : ''}" data-scol="mint" style="background:#7ce0b8" title="민트"></button>
+          <button type="button" class="scraps-col-btn ${f.color === 'purple' ? 'on' : ''}" data-scol="purple" style="background:#c8a2ff" title="라벤더"></button>
+          <button type="button" class="scraps-col-btn ${f.color === 'blue' ? 'on' : ''}" data-scol="blue" style="background:#85c1ff" title="하늘"></button>
+        </div>
+      </div>
+      <div id="scrapsCardsHost"></div>
+    `;
+
+    let scDebounce = 0;
+    $('scrapsSearchInp').oninput = e => {
+      f.query = e.target.value;
+      clearTimeout(scDebounce);
+      scDebounce = setTimeout(paintScrapsCards, 80);
+    };
+    $('scrapsBookSel').onchange = e => {
+      f.bookId = e.target.value;
+      paintScrapsCards();
+    };
+    $('scrapsColChips').onclick = e => {
+      const btn = e.target.closest('[data-scol]');
+      if (!btn) return;
+      f.color = btn.dataset.scol;
+      $('scrapsColChips').querySelectorAll('[data-scol]').forEach(el => {
+        if (el.dataset.scol === 'all') el.classList.toggle('primary', f.color === 'all');
+        else el.classList.toggle('on', el.dataset.scol === f.color);
+      });
+      paintScrapsCards();
+    };
+
+    paintScrapsCards();
+  }
+
+  function paintScrapsCards() {
+    const host = $('scrapsCardsHost');
+    if (!host) return;
+    const f = state.scrapsFilter;
+    const q = f.query.trim().toLowerCase();
+    const items = [];
+    for (const b of state.books) {
+      if (f.bookId && b.id !== f.bookId) continue;
+      for (const [pKey, hl] of Object.entries(b.highlights || {})) {
+        if (f.color !== 'all' && (hl.color || 'yellow') !== f.color) continue;
+        if (q) {
+          const hay = `${hl.text || ''}\n${hl.memo || ''}\n${hl.speaker || ''}\n${b.title}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        items.push({ book: b, pKey, hl });
+      }
+    }
+    items.sort((a, b) => new Date(b.hl.createdAt || 0) - new Date(a.hl.createdAt || 0));
+
+    if (!items.length) {
+      host.innerHTML = `
+        <div class="empty-state" style="padding:36px 16px">
+          <h3>조건에 맞는 밑줄 문장이 없어요</h3>
+          <p class="sub">검색어나 색상·도서 필터를 초기화해 보세요.</p>
+          <button type="button" class="btn" id="btnResetScrapsFilter">필터 초기화</button>
+        </div>
+      `;
+      if ($('btnResetScrapsFilter')) {
+        $('btnResetScrapsFilter').onclick = () => {
+          state.scrapsFilter = { query: '', bookId: '', color: 'all' };
+          renderScrapsView();
+        };
+      }
+      return;
+    }
+
+    const colMap = { yellow: '#ffe066', pink: '#ff9ebb', mint: '#7ce0b8', purple: '#c8a2ff', blue: '#85c1ff' };
+    host.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px;max-width:1180px;margin:0 auto">
-        ${items.map((it, idx) => `
-          <div class="group" style="padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;border-top:3.5px solid ${colMap[it.hl.color] || colMap.yellow}">
-            <div>
-              <div style="font-family:var(--font-serif);font-size:14.5px;line-height:1.75;word-break:keep-all">${esc(it.hl.text || '')}</div>
-              ${it.hl.memo ? `<div class="small sub" style="margin-top:10px;padding:7px 10px;background:var(--row-alt);border-radius:7px">✎ ${esc(it.hl.memo)}</div>` : ''}
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:.5px solid var(--sep)">
-              <span class="small sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">『${esc(it.book.title)}』${it.hl.speaker ? ` · ${esc(it.hl.speaker)}` : ''}</span>
-              <div style="display:flex;gap:5px;flex:none">
-                <button class="btn small" data-sc-read="${idx}">본문 보기</button>
-                <button class="btn soft small" data-sc-card="${idx}">다꾸 카드</button>
+        ${items.map((it, idx) => {
+          const quoteHtml = q ? P.highlightHtmlText(esc(it.hl.text || ''), f.query.trim()) : esc(it.hl.text || '');
+          const memoHtml = it.hl.memo ? (q ? P.highlightHtmlText(esc(it.hl.memo), f.query.trim()) : esc(it.hl.memo)) : '';
+          return `
+            <div class="group" style="padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;border-top:3.5px solid ${colMap[it.hl.color] || colMap.yellow};position:relative">
+              <div>
+                <div style="font-family:var(--font-serif);font-size:14.5px;line-height:1.75;word-break:keep-all;padding-right:18px">${quoteHtml}</div>
+                <div id="scMemoBox_${idx}">
+                  ${memoHtml ? `<div class="small sub" data-sc-memo="${idx}" title="클릭하여 메모 수정" style="margin-top:10px;padding:7px 10px;background:var(--row-alt);border-radius:7px;cursor:pointer">✎ ${memoHtml}</div>` : ''}
+                </div>
+              </div>
+              <button type="button" class="tbtn icon small" data-sc-del="${idx}" title="이 형광펜 삭제" style="position:absolute;top:8px;right:8px">✕</button>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:.5px solid var(--sep)">
+                <span class="small sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">『${esc(it.book.title)}』${it.hl.speaker ? ` · ${esc(it.hl.speaker)}` : ''}</span>
+                <div style="display:flex;gap:5px;flex:none">
+                  ${!it.hl.memo ? `<button type="button" class="btn small" data-sc-memo="${idx}">+ 메모</button>` : ''}
+                  <button type="button" class="btn small" data-sc-read="${idx}">본문 보기</button>
+                  <button type="button" class="btn soft small" data-sc-card="${idx}">발췌 카드</button>
+                </div>
               </div>
             </div>
-          </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     `;
 
-    view.querySelectorAll('[data-sc-read]').forEach(btn => {
+    host.querySelectorAll('[data-sc-read]').forEach(btn => {
       btn.onclick = () => {
         const it = items[Number(btn.dataset.scRead)];
-        const turnId = it.pKey.split(':')[0];
-        const chs = P.splitBookChapters(it.book, state.prefs.turnsPerChapter);
-        const ci = Math.max(0, chs.findIndex(c => c.turns.some(t => t.id === turnId)));
-        openBookReader(it.book.id, ci);
+        openBookReader(it.book.id, null, { pKey: it.pKey });
       };
     });
-    view.querySelectorAll('[data-sc-card]').forEach(btn => {
+    host.querySelectorAll('[data-sc-card]').forEach(btn => {
       btn.onclick = () => {
         const it = items[Number(btn.dataset.scCard)];
         state.quoteDraft = {
@@ -1739,44 +2961,119 @@
           bookTitle: it.book.title,
           dateLabel: fmtDotDate(it.hl.createdAt || new Date()),
         };
+        scheduleQuoteDraftSave();
         setNav('quoteStudio');
+      };
+    });
+    host.querySelectorAll('[data-sc-del]').forEach(btn => {
+      btn.onclick = async () => {
+        const it = items[Number(btn.dataset.scDel)];
+        if (it.book.highlights && it.pKey in it.book.highlights) {
+          delete it.book.highlights[it.pKey];
+          await S.saveBook(it.book);
+          updateSidebarCounts();
+          renderScrapsView();
+          showToast('선택한 형광펜을 지웠어요.');
+        }
+      };
+    });
+    host.querySelectorAll('[data-sc-memo]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.scMemo);
+        const it = items[idx];
+        const box = $(`scMemoBox_${idx}`);
+        if (!box) return;
+        box.innerHTML = `
+          <div style="display:flex;gap:6px;margin-top:10px">
+            <input class="inp small" id="scMemoInp_${idx}" value="${esc(it.hl.memo || '')}" placeholder="감상 메모 입력…" style="flex:1">
+            <button type="button" class="btn primary small" id="scMemoSave_${idx}">저장</button>
+            <button type="button" class="btn small" id="scMemoCancel_${idx}">취소</button>
+          </div>
+        `;
+        const inp = $(`scMemoInp_${idx}`);
+        inp?.focus();
+        const saveMemo = async () => {
+          it.hl.memo = inp.value.trim();
+          await S.saveBook(it.book);
+          paintScrapsCards();
+        };
+        $(`scMemoSave_${idx}`).onclick = saveMemo;
+        $(`scMemoCancel_${idx}`).onclick = () => paintScrapsCards();
+        inp.onkeydown = e => {
+          if (e.key === 'Enter') saveMemo();
+          if (e.key === 'Escape') paintScrapsCards();
+        };
       };
     });
   }
 
   // ---------- 4. 다꾸 발췌 카드 스튜디오 ----------
+  function computeQuotePreviewFontPx(quote, fontScale = 'medium') {
+    const len = String(quote || '').length;
+    const base = len > 220 ? 14 : len > 110 ? 15.5 : 17.5;
+    const delta = fontScale === 'small' ? -1.5 : fontScale === 'large' ? 2 : 0;
+    return Math.max(12.5, base + delta);
+  }
+
   function renderQuoteStudioView() {
-    $('tbHeading').textContent = '다꾸 발췌 카드 스튜디오';
+    $('tbHeading').textContent = '다꾸 발췌 카드';
     $('tbSub').textContent = '좋아하는 대사와 지문에 마스킹테이프·스티커를 붙여 고화질 이미지로 저장해요';
     $('tbTools').innerHTML = `
-      <button class="btn" id="btnQsSticker">스티커 붙이기</button>
-      <button class="btn" id="btnQsCopy">클립보드 복사</button>
-      <button class="btn primary" id="btnQsDownload">PNG 이미지 저장</button>
+      <button class="btn ${state.stickerTrayOpen && state.stickerTrayTarget === 'quote' ? 'soft' : ''}" id="btnQsSticker"><span class="mac-only">스티커 붙이기</span><span class="ios-only">스티커</span></button>
+      <button class="btn" id="btnQsCopy"><span class="mac-only">클립보드 복사</span><span class="ios-only">복사</span></button>
+      <button class="btn primary" id="btnQsDownload"><span class="mac-only">PNG 이미지 저장</span><span class="ios-only">저장</span></button>
     `;
 
     const d = state.quoteDraft;
+    if (!d.fontScale) d.fontScale = 'medium';
+    if (d.showQuoteMark === undefined) d.showQuoteMark = true;
     const th = K.QUOTE_THEMES.find(t => t.id === d.themeId) || K.QUOTE_THEMES[0];
+    const fontPx = computeQuotePreviewFontPx(d.quote, d.fontScale);
+
+    const savedScraps = [];
+    for (const b of state.books) {
+      for (const hl of Object.values(b.highlights || {})) {
+        if (hl?.text) savedScraps.push({ bookTitle: b.title, speaker: hl.speaker || '', text: hl.text, date: hl.createdAt });
+      }
+    }
 
     $('mainView').innerHTML = `
       <div class="quote-studio-grid" style="max-width:1040px;margin:0 auto">
         <div class="quote-canvas-wrap">
-          <div class="quote-preview-card" id="qsPreviewHost"
+          <div class="quote-preview-card ${th.ruled ? 'is-ruled' : ''}" id="qsPreviewHost"
                style="background:${th.bg};color:${th.ink};border:1px solid ${th.border};text-align:${d.align}">
-            ${th.macLights ? `<div class="lights" style="margin-bottom:14px"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>` : ''}
+            <div>
+              ${th.macLights ? `<div class="lights" style="margin-bottom:12px"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>` : ''}
+              ${d.showQuoteMark ? `<div class="quote-deco-mark" id="qsLiveDecoMark" style="color:${th.sub};text-align:left">“</div>` : ''}
+              <div id="qsLiveQuote" style="position:relative;z-index:2;font-family:${th.font === 'serif' ? 'var(--font-serif)' : 'var(--font)'};font-size:${fontPx}px;line-height:1.8;white-space:pre-wrap;word-break:keep-all;margin-bottom:26px">${esc(d.quote)}</div>
+            </div>
             <div class="sticker-layer" id="qsStickerLayer">${renderPlacedStickersHtml(d.stickers)}</div>
-            <div style="position:relative;z-index:2;font-family:${th.font === 'serif' ? 'var(--font-serif)' : 'var(--font)'};font-size:16.5px;line-height:1.82;white-space:pre-wrap;word-break:keep-all;margin-bottom:26px">${esc(d.quote)}</div>
             <div style="position:relative;z-index:2;border-top:1px solid ${th.border};padding-top:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;font-size:12px;color:${th.sub};word-break:keep-all">
-              <span>${esc([d.speaker || '', d.bookTitle ? `『${d.bookTitle}』` : ''].filter(Boolean).join(' · ') || '크랙 라이브러리')}</span>
-              <span style="flex:none">${esc(d.dateLabel)}</span>
+              <span id="qsLiveCite">${esc([d.speaker || '', d.bookTitle ? `『${d.bookTitle}』` : ''].filter(Boolean).join(' · ') || '크랙 라이브러리')}</span>
+              <span id="qsLiveDate" style="flex:none">${esc(d.dateLabel)}</span>
             </div>
           </div>
         </div>
 
         <div class="group" style="padding:14px;display:flex;flex-direction:column;gap:11px">
+          ${savedScraps.length ? `
+            <div>
+              <div class="small sub" style="margin-bottom:4px">내 형광펜에서 문장 불러오기</div>
+              <select class="inp" id="qsLoadScrapSel" style="width:100%">
+                <option value="">밑줄 그은 문장 선택 (${savedScraps.length}개)…</option>
+                ${savedScraps.slice(0, 60).map((sc, i) => `<option value="${i}">『${esc(sc.bookTitle)}』 ${esc(sc.text.slice(0, 32))}${sc.text.length > 32 ? '…' : ''}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
           <div>
             <div class="small sub" style="margin-bottom:5px">카드 종이 테마</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px" id="qsThemeGrid">
-              ${K.QUOTE_THEMES.map(t => `<button class="btn ${t.id === d.themeId ? 'primary' : ''}" data-qt="${t.id}">${esc(t.name)}</button>`).join('')}
+              ${K.QUOTE_THEMES.map(t => `
+                <button type="button" class="qs-theme-chip ${t.id === d.themeId ? 'on' : ''}" data-qt="${t.id}">
+                  <span class="qs-theme-swatch" style="background:${t.bgSolid || t.bg}"></span>
+                  <span>${esc(t.name)}</span>
+                </button>
+              `).join('')}
             </div>
           </div>
           <div>
@@ -1797,28 +3094,69 @@
             <div class="small sub" style="margin-bottom:4px">작품 제목</div>
             <input class="inp" id="qsBookInp" value="${esc(d.bookTitle)}" style="width:100%">
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
             <span class="small sub">정렬</span>
             <div class="seg" id="qsAlignSeg">
-              <button data-a="left" class="${d.align === 'left' ? 'on' : ''}">왼쪽</button>
-              <button data-a="center" class="${d.align === 'center' ? 'on' : ''}">가운데</button>
+              <button type="button" data-a="left" class="${d.align === 'left' ? 'on' : ''}">왼쪽</button>
+              <button type="button" data-a="center" class="${d.align === 'center' ? 'on' : ''}">가운데</button>
             </div>
           </div>
-          <button class="btn soft" id="btnQsClearSt">붙인 스티커 모두 떼기</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="small sub">글자 크기</span>
+            <div class="seg" id="qsScaleSeg">
+              <button type="button" data-fs="small" class="${d.fontScale === 'small' ? 'on' : ''}">작게</button>
+              <button type="button" data-fs="medium" class="${d.fontScale === 'medium' ? 'on' : ''}">보통</button>
+              <button type="button" data-fs="large" class="${d.fontScale === 'large' ? 'on' : ''}">크게</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="small sub">따옴표 장식 (“)</span>
+            <input type="checkbox" class="switch" id="qsQuoteMarkSw" ${d.showQuoteMark !== false ? 'checked' : ''}>
+          </div>
+          <button type="button" class="btn soft" id="btnQsClearSt">붙인 스티커 모두 떼기</button>
         </div>
       </div>
     `;
 
-    $('btnQsSticker').onclick = e => { e.stopPropagation(); toggleStickerTray('quote'); };
-    $('qsThemeGrid').onclick = e => { const qt = e.target.dataset?.qt; if (qt) { d.themeId = qt; renderQuoteStudioView(); } };
-    $('qsAlignSeg').onclick = e => { const a = e.target.dataset?.a; if (a) { d.align = a; renderQuoteStudioView(); } };
-    $('qsQuoteInp').oninput = e => { d.quote = e.target.value; renderQuoteStudioViewKeepFocus('qsQuoteInp'); };
-    $('qsSpeakerInp').oninput = e => { d.speaker = e.target.value; renderQuoteStudioViewKeepFocus('qsSpeakerInp'); };
-    $('qsDateInp').oninput = e => { d.dateLabel = e.target.value; renderQuoteStudioViewKeepFocus('qsDateInp'); };
-    $('qsBookInp').oninput = e => { d.bookTitle = e.target.value; renderQuoteStudioViewKeepFocus('qsBookInp'); };
-    $('btnQsClearSt').onclick = () => { d.stickers = []; renderQuoteStudioView(); };
+    const syncLiveQuoteCard = () => {
+      if ($('qsLiveQuote')) {
+        $('qsLiveQuote').textContent = d.quote;
+        $('qsLiveQuote').style.fontSize = `${computeQuotePreviewFontPx(d.quote, d.fontScale)}px`;
+      }
+      if ($('qsLiveCite')) {
+        $('qsLiveCite').textContent = [d.speaker || '', d.bookTitle ? `『${d.bookTitle}』` : ''].filter(Boolean).join(' · ') || '크랙 라이브러리';
+      }
+      if ($('qsLiveDate')) {
+        $('qsLiveDate').textContent = d.dateLabel;
+      }
+      scheduleQuoteDraftSave();
+    };
 
-    bindStickerLayer($('qsStickerLayer'), $('qsPreviewHost'), d.stickers, async () => {});
+    if ($('qsLoadScrapSel')) {
+      $('qsLoadScrapSel').onchange = e => {
+        const sc = savedScraps[Number(e.target.value)];
+        if (!sc) return;
+        d.quote = sc.text;
+        d.speaker = sc.speaker;
+        d.bookTitle = sc.bookTitle;
+        d.dateLabel = fmtDotDate(sc.date || new Date());
+        scheduleQuoteDraftSave();
+        renderQuoteStudioView();
+      };
+    }
+    $('btnQsSticker').onclick = e => { e.stopPropagation(); toggleStickerTray('quote'); };
+    $('qsThemeGrid').onclick = e => { const qt = e.target.closest('button')?.dataset?.qt; if (qt) { d.themeId = qt; scheduleQuoteDraftSave(); renderQuoteStudioView(); } };
+    $('qsAlignSeg').onclick = e => { const a = e.target.closest('button')?.dataset?.a; if (a) { d.align = a; scheduleQuoteDraftSave(); renderQuoteStudioView(); } };
+    $('qsScaleSeg').onclick = e => { const fs = e.target.closest('button')?.dataset?.fs; if (fs) { d.fontScale = fs; scheduleQuoteDraftSave(); renderQuoteStudioView(); } };
+    $('qsQuoteMarkSw').onchange = e => { d.showQuoteMark = e.target.checked; scheduleQuoteDraftSave(); renderQuoteStudioView(); };
+    // 한글 조합(IME) 깨짐 및 모바일 키보드 깜빡임 방지를 위해 입력창 DOM을 재생성하지 않고 미리보기만 갱신!
+    $('qsQuoteInp').oninput = e => { d.quote = e.target.value; syncLiveQuoteCard(); };
+    $('qsSpeakerInp').oninput = e => { d.speaker = e.target.value; syncLiveQuoteCard(); };
+    $('qsDateInp').oninput = e => { d.dateLabel = e.target.value; syncLiveQuoteCard(); };
+    $('qsBookInp').oninput = e => { d.bookTitle = e.target.value; syncLiveQuoteCard(); };
+    $('btnQsClearSt').onclick = () => { d.stickers = []; scheduleQuoteDraftSave(); renderQuoteStudioView(); };
+
+    bindStickerLayer($('qsStickerLayer'), $('qsPreviewHost'), d.stickers, async () => { scheduleQuoteDraftSave(); });
 
     $('btnQsDownload').onclick = async () => {
       const blob = await X.renderQuoteCardPng({ ...d, customStickers: state.customStickers });
@@ -1834,14 +3172,6 @@
         showToast('이 브라우저에서는 클립보드 복사가 막혀 있어 PNG 저장을 써 주세요.');
       }
     };
-  }
-
-  function renderQuoteStudioViewKeepFocus(id) {
-    const el = $(id);
-    const pos = el?.selectionStart;
-    renderQuoteStudioView();
-    const next = $(id);
-    if (next) { next.focus(); if (pos != null) next.setSelectionRange(pos, pos); }
   }
 
   // ---------- 5. 플레이 다이어리 (macOS 달력 + 다꾸 일기장) ----------
@@ -1861,25 +3191,30 @@
   function renderDiaryView() {
     $('tbHeading').textContent = '플레이 다이어리';
     $('tbSub').textContent = '날짜별로 읽은 회차와 감정 스탬프, 명대사 스크랩, 다꾸 일기를 기록해요';
+    const existingEntry = state.diaryMap.get(state.selDate);
+    const hasSavedForDate = Boolean(existingEntry && !isDiaryEntryEmpty(existingEntry));
     $('tbTools').innerHTML = `
-      <button class="btn" id="btnDiaryToday">오늘로 이동</button>
-      <button class="btn soft" id="btnDiarySticker">다이어리 스티커 붙이기</button>
+      <button class="btn ${state.stickerTrayOpen && state.stickerTrayTarget === 'diary' ? 'soft' : ''}" id="btnDiarySticker"><span class="mac-only">다이어리 스티커 붙이기</span><span class="ios-only">+ 스티커</span></button>
+      ${hasSavedForDate ? `<button class="btn danger" id="btnDiaryClearDay" title="선택한 날짜의 일기 비우기"><span class="mac-only">이 날 기록 비우기</span><span class="ios-only">비우기</span></button>` : ''}
     `;
 
     const y = state.calYear, m = state.calMonth;
     const firstDay = new Date(y, m, 1).getDay();
     const lastDate = new Date(y, m + 1, 0).getDate();
     const todayStr = fmtYmd(new Date());
-    const entry = state.diaryMap.get(state.selDate) || createEmptyDiary(state.selDate);
+    const entry = existingEntry || createEmptyDiary(state.selDate);
 
     const cells = [];
     for (let i = 0; i < firstDay; i++) cells.push(`<span></span>`);
     for (let d = 1; d <= lastDate; d++) {
       const ds = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       const ent = state.diaryMap.get(ds);
-      const firstStamp = ent?.stamps?.[0] ? K.DIARY_STAMPS.find(s => s.id === ent.stamps[0])?.icon : (ent && (ent.content || ent.quotes?.length) ? '•' : '');
+      const nonEmpty = ent && !isDiaryEntryEmpty(ent);
+      const firstStamp = nonEmpty && ent.stamps?.[0]
+        ? K.DIARY_STAMPS.find(s => s.id === ent.stamps[0])?.icon
+        : (nonEmpty ? '•' : '');
       const cls = ['cal-day', ds === todayStr ? 'today' : '', ds === state.selDate ? 'sel' : ''].filter(Boolean).join(' ');
-      cells.push(`<button class="${cls}" data-ymd="${ds}"><span>${d}</span><span class="cal-stamp">${firstStamp || ''}</span></button>`);
+      cells.push(`<button type="button" class="${cls}" data-ymd="${ds}"><span>${d}</span><span class="cal-stamp">${firstStamp || ''}</span></button>`);
     }
 
     const [sy, sm, sd] = state.selDate.split('-').map(Number);
@@ -1892,9 +3227,9 @@
           <div class="cal-hd">
             <h3>${y}년 ${m + 1}월</h3>
             <div style="display:flex;gap:4px">
-              <button class="btn small" id="calPrev">‹</button>
-              <button class="btn small" id="calToday">오늘</button>
-              <button class="btn small" id="calNext">›</button>
+              <button type="button" class="btn small" id="calPrev">‹</button>
+              <button type="button" class="btn small" id="calToday">오늘</button>
+              <button type="button" class="btn small" id="calNext">›</button>
             </div>
           </div>
           <div class="cal-weekdays"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
@@ -1904,12 +3239,12 @@
             <div class="small sub" style="margin-bottom:6px">최근 기록한 일기</div>
             <div style="display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto">
               ${[...state.diaryMap.values()]
-                .filter(x => x.content || x.title || x.stamps?.length || x.quotes?.length)
+                .filter(x => !isDiaryEntryEmpty(x))
                 .sort((a, b) => b.date.localeCompare(a.date))
                 .slice(0, 12)
                 .map(x => {
                   const icons = (x.stamps || []).map(id => K.DIARY_STAMPS.find(s => s.id === id)?.icon || '').join('');
-                  return `<button class="toc-item ${x.date === state.selDate ? 'on' : ''}" data-ymd="${esc(x.date)}"><span>${esc(x.date)} ${icons}</span><span class="small sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px">${esc(x.title || x.content.slice(0, 18) || '스크랩')}</span></button>`;
+                  return `<button type="button" class="toc-item ${x.date === state.selDate ? 'on' : ''}" data-ymd="${esc(x.date)}"><span>${esc(x.date)} ${icons}</span><span class="small sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px">${esc(x.title || x.content.slice(0, 18) || '스크랩')}</span></button>`;
                 }).join('') || `<div class="small faint">달력에서 날짜를 골라 첫 일기를 적어 보세요.</div>`}
             </div>
           </div>
@@ -1921,31 +3256,36 @@
           <div style="position:relative;z-index:2">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
               <div>
-                <div class="small sub">${sy}년 ${sm}월 ${sd}일 ${dow}</div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="small sub">${sy}년 ${sm}월 ${sd}일 ${dow}</span>
+                  <span class="small faint" id="diarySaveStatus">${hasSavedForDate ? '자동 저장됨 ✓' : ''}</span>
+                </div>
                 <input class="inp" id="diaryTitleInp" value="${esc(entry.title || '')}" placeholder="오늘의 플레이 한 줄 제목…"
                        style="font-size:17px;font-weight:650;border:0;background:transparent;padding:2px 0;width:min(440px,80vw)">
               </div>
               <div class="seg" id="diaryPaperSeg">
-                <button data-pp="grid" class="${entry.paper === 'grid' ? 'on' : ''}">모눈</button>
-                <button data-pp="lined" class="${entry.paper === 'lined' ? 'on' : ''}">줄노트</button>
-                <button data-pp="dots" class="${entry.paper === 'dots' ? 'on' : ''}">도트</button>
-                <button data-pp="plain" class="${entry.paper === 'plain' ? 'on' : ''}">무지</button>
+                <button type="button" data-pp="grid" class="${entry.paper === 'grid' ? 'on' : ''}">모눈</button>
+                <button type="button" data-pp="lined" class="${entry.paper === 'lined' ? 'on' : ''}">줄노트</button>
+                <button type="button" data-pp="dots" class="${entry.paper === 'dots' ? 'on' : ''}">도트</button>
+                <button type="button" data-pp="plain" class="${entry.paper === 'plain' ? 'on' : ''}">무지</button>
               </div>
             </div>
 
             <div class="stamp-bar" id="diaryStampBar">
               ${K.DIARY_STAMPS.map(s => `
-                <button class="stamp-chip ${(entry.stamps || []).includes(s.id) ? 'on' : ''}" data-stamp="${s.id}">
+                <button type="button" class="stamp-chip ${(entry.stamps || []).includes(s.id) ? 'on' : ''}" data-stamp="${s.id}">
                   ${s.icon} ${esc(s.label)}
                 </button>
               `).join('')}
             </div>
 
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-              <select class="inp" id="diaryLinkBookSel">
-                <option value="">+ 오늘 함께한 책 연결하기…</option>
-                ${state.books.map(b => `<option value="${esc(b.id)}">${esc(b.title)}</option>`).join('')}
-              </select>
+              ${state.books.some(b => !(entry.bookIds || []).includes(b.id)) ? `
+                <select class="inp" id="diaryLinkBookSel">
+                  <option value="">+ 오늘 함께한 책 연결하기…</option>
+                  ${state.books.filter(b => !(entry.bookIds || []).includes(b.id)).map(b => `<option value="${esc(b.id)}">${esc(b.title)}</option>`).join('')}
+                </select>
+              ` : ''}
               ${(entry.bookIds || []).map(bid => {
                 const bk = state.books.find(x => x.id === bid);
                 return bk ? `<span class="tag blue" style="cursor:pointer" data-open-bk="${esc(bid)}">📖 ${esc(bk.title)} <b data-rm-bk="${esc(bid)}" style="margin-left:4px;cursor:pointer">×</b></span>` : '';
@@ -1958,7 +3298,7 @@
                   <div style="background:var(--accent-soft);border-left:3px solid var(--accent);padding:9px 12px;border-radius:0 8px 8px 0;position:relative">
                     <div style="font-family:var(--font-serif);font-size:13.5px;line-height:1.65">${esc(q.text)}</div>
                     <div class="small sub" style="margin-top:3px">『${esc(q.bookTitle || '')}』${q.speaker ? ` · ${esc(q.speaker)}` : ''}</div>
-                    <button class="tbtn icon small" data-rm-qt="${qi}" style="position:absolute;top:4px;right:4px">✕</button>
+                    <button type="button" class="tbtn icon small" data-rm-qt="${qi}" style="position:absolute;top:4px;right:4px">✕</button>
                   </div>
                 `).join('')}
               </div>
@@ -1972,17 +3312,50 @@
     `;
 
     const persist = async () => {
-      state.diaryMap.set(state.selDate, entry);
-      await S.saveDiaryEntry(entry);
+      if (isDiaryEntryEmpty(entry)) {
+        state.diaryMap.delete(state.selDate);
+        await S.deleteDiaryEntry(state.selDate);
+        if ($('diarySaveStatus')) $('diarySaveStatus').textContent = '';
+      } else {
+        state.diaryMap.set(state.selDate, entry);
+        await S.saveDiaryEntry(entry);
+        if ($('diarySaveStatus')) $('diarySaveStatus').textContent = '자동 저장됨 ✓';
+      }
       updateSidebarCounts();
     };
 
-    $('btnDiaryToday').onclick = $('calToday').onclick = () => {
+    $('calToday').onclick = () => {
       const now = new Date();
       state.calYear = now.getFullYear(); state.calMonth = now.getMonth(); state.selDate = fmtYmd(now);
       renderDiaryView();
     };
     $('btnDiarySticker').onclick = e => { e.stopPropagation(); toggleStickerTray('diary'); };
+    if ($('btnDiaryClearDay')) {
+      $('btnDiaryClearDay').onclick = () => {
+        const host = $('sheetHost');
+        host.innerHTML = `
+          <div class="sheet-backdrop" id="delDiaryBg">
+            <div class="sheet" style="max-width:400px" onclick="event.stopPropagation()">
+              <div class="sheet-hd"><h3>${sy}년 ${sm}월 ${sd}일 일기를 비울까요?</h3></div>
+              <div class="sheet-bd"><p style="margin:0" class="sub">이 날짜에 남긴 일기 본문, 스탬프, 스크랩 문장, 스티커가 모두 지워져요.</p></div>
+              <div class="sheet-ft">
+                <button type="button" class="btn" id="delDiaryNo">취소</button>
+                <button type="button" class="btn danger" id="delDiaryYes">기록 비우기</button>
+              </div>
+            </div>
+          </div>
+        `;
+        $('delDiaryBg').onclick = $('delDiaryNo').onclick = () => { host.innerHTML = ''; };
+        $('delDiaryYes').onclick = async () => {
+          state.diaryMap.delete(state.selDate);
+          await S.deleteDiaryEntry(state.selDate);
+          host.innerHTML = '';
+          updateSidebarCounts();
+          renderDiaryView();
+          showToast('선택한 날짜의 일기를 비웠어요.');
+        };
+      };
+    }
     $('calPrev').onclick = () => { state.calMonth--; if (state.calMonth < 0) { state.calMonth = 11; state.calYear--; } renderDiaryView(); };
     $('calNext').onclick = () => { state.calMonth++; if (state.calMonth > 11) { state.calMonth = 0; state.calYear++; } renderDiaryView(); };
 
@@ -1990,7 +3363,7 @@
       b.onclick = () => { state.selDate = b.dataset.ymd; renderDiaryView(); };
     });
     $('diaryPaperSeg').onclick = async e => {
-      const pp = e.target.dataset?.pp; if (!pp) return;
+      const pp = e.target.closest('button')?.dataset?.pp; if (!pp) return;
       entry.paper = pp; await persist(); renderDiaryView();
     };
     $('diaryStampBar').onclick = async e => {
@@ -2000,11 +3373,13 @@
       if (idx >= 0) entry.stamps.splice(idx, 1); else entry.stamps.push(sid);
       await persist(); renderDiaryView();
     };
-    $('diaryLinkBookSel').onchange = async e => {
-      const bid = e.target.value; if (!bid) return;
-      if (!entry.bookIds.includes(bid)) entry.bookIds.push(bid);
-      await persist(); renderDiaryView();
-    };
+    if ($('diaryLinkBookSel')) {
+      $('diaryLinkBookSel').onchange = async e => {
+        const bid = e.target.value; if (!bid) return;
+        if (!entry.bookIds.includes(bid)) entry.bookIds.push(bid);
+        await persist(); renderDiaryView();
+      };
+    }
     $('mainView').querySelectorAll('[data-open-bk]').forEach(el => {
       el.onclick = e => {
         if (e.target.dataset?.rmBk) return;
@@ -2026,7 +3401,11 @@
     });
 
     let saveDebounce = 0;
-    const debouncedSave = () => { clearTimeout(saveDebounce); saveDebounce = setTimeout(persist, 350); };
+    const debouncedSave = () => {
+      if ($('diarySaveStatus')) $('diarySaveStatus').textContent = '저장 중…';
+      clearTimeout(saveDebounce);
+      saveDebounce = setTimeout(persist, 350);
+    };
     $('diaryTitleInp').oninput = e => { entry.title = e.target.value; debouncedSave(); };
     $('diaryBodyInp').oninput = e => { entry.content = e.target.value; debouncedSave(); };
 
@@ -2036,11 +3415,13 @@
   // ---------- 6. 표지 꾸미기 스튜디오 (맥 시트) ----------
   function openCoverStudio(book) {
     const draft = JSON.parse(JSON.stringify(book.cover || {}));
+    if (!draft.font) draft.font = 'serif';
     let draftTitle = book.title;
     let draftSub = book.subtitle || '';
     let draftAuthor = book.author || '';
     let draftTags = (book.tags || []).join(', ');
-    const bookImages = P.collectBookImages(book.turns);
+    let lastClearedImg = '';
+    const bookImages = P.collectBookImages(book.turns, book.insertedImages);
 
     const host = $('sheetHost');
     const paint = () => {
@@ -2081,12 +3462,21 @@
                   </div>
                 </div>
 
-                <div>
-                  <div class="small sub" style="margin-bottom:4px">표지 레이아웃</div>
-                  <div class="seg" id="cvLayoutSeg">
-                    <button data-ly="classic" class="${draft.layout === 'classic' ? 'on' : ''}">하드커버</button>
-                    <button data-ly="frame" class="${draft.layout === 'frame' ? 'on' : ''}">금박 프레임</button>
-                    <button data-ly="illust" class="${draft.layout === 'illust' ? 'on' : ''}">일러스트 화보</button>
+                <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                  <div>
+                    <div class="small sub" style="margin-bottom:4px">표지 레이아웃</div>
+                    <div class="seg" id="cvLayoutSeg">
+                      <button type="button" data-ly="classic" class="${draft.layout === 'classic' ? 'on' : ''}">하드커버</button>
+                      <button type="button" data-ly="frame" class="${draft.layout === 'frame' ? 'on' : ''}">금박 프레임</button>
+                      <button type="button" data-ly="illust" class="${draft.layout === 'illust' ? 'on' : ''}">일러스트 화보</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="small sub" style="margin-bottom:4px">제목 글꼴</div>
+                    <div class="seg" id="cvFontSeg">
+                      <button type="button" data-cf="serif" class="${draft.font !== 'sans' ? 'on' : ''}">명조</button>
+                      <button type="button" data-cf="sans" class="${draft.font === 'sans' ? 'on' : ''}">고딕</button>
+                    </div>
                   </div>
                 </div>
 
@@ -2094,7 +3484,7 @@
                   <div class="small sub" style="margin-bottom:4px">표지 색상 팔레트</div>
                   <div style="display:flex;gap:7px;flex-wrap:wrap" id="cvPalList">
                     ${P.COVER_PALETTES.map(pl => `
-                      <button type="button" class="paper-chip ${draft.palette === pl.id ? 'on' : ''}" data-pal="${pl.id}" style="background:${pl.bg}"></button>
+                      <button type="button" class="paper-chip ${!draft.imageUrl && draft.palette === pl.id ? 'on' : ''}" data-pal="${pl.id}" style="background:${pl.bg}"></button>
                     `).join('')}
                   </div>
                 </div>
@@ -2113,8 +3503,9 @@
                 <div>
                   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
                     <span class="small sub">표지 일러스트</span>
-                    <div style="display:flex;gap:5px">
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
                       <button type="button" class="btn small" id="cvUploadImg">내 이미지 올리기</button>
+                      ${!draft.imageUrl && lastClearedImg ? `<button type="button" class="btn small soft" id="cvRestoreImg">이전 그림 복원</button>` : ''}
                       ${draft.imageUrl ? `<button type="button" class="btn small danger" id="cvClearImg">그림 빼기</button>` : ''}
                     </div>
                   </div>
@@ -2149,17 +3540,31 @@
       $('cvBadge').oninput = e => { draft.badge = e.target.value; refreshLiveCover(); };
       $('cvObi').oninput = e => { draft.obiText = e.target.value; refreshLiveCover(); };
 
-      $('cvLayoutSeg').onclick = e => { const ly = e.target.dataset?.ly; if (ly) { draft.layout = ly; paint(); } };
-      $('cvPalList').onclick = e => { const pl = e.target.dataset?.pal; if (pl) { draft.palette = pl; draft.imageUrl = ''; paint(); } };
-      if ($('cvClearImg')) $('cvClearImg').onclick = () => { draft.imageUrl = ''; paint(); };
+      $('cvLayoutSeg').onclick = e => { const ly = e.target.closest('button')?.dataset?.ly; if (ly) { draft.layout = ly; paint(); } };
+      $('cvFontSeg').onclick = e => { const cf = e.target.closest('button')?.dataset?.cf; if (cf) { draft.font = cf; paint(); } };
+      $('cvPalList').onclick = e => {
+        const pl = e.target.closest('button')?.dataset?.pal;
+        if (pl) {
+          if (draft.imageUrl) lastClearedImg = draft.imageUrl;
+          draft.palette = pl;
+          draft.imageUrl = '';
+          paint();
+        }
+      };
+      if ($('cvClearImg')) $('cvClearImg').onclick = () => { lastClearedImg = draft.imageUrl || lastClearedImg; draft.imageUrl = ''; paint(); };
+      if ($('cvRestoreImg')) $('cvRestoreImg').onclick = () => { if (lastClearedImg) { draft.imageUrl = lastClearedImg; paint(); } };
       $('cvUploadImg').onclick = () => {
         const inp = $('coverImgInput');
-        inp.onchange = () => {
-          const f = inp.files?.[0]; if (!f) return;
-          const fr = new FileReader();
-          fr.onload = () => { draft.imageUrl = fr.result; paint(); };
-          fr.readAsDataURL(f);
+        inp.onchange = async () => {
+          const f = inp.files?.[0];
           inp.value = '';
+          if (!f) return;
+          try {
+            draft.imageUrl = await S.compressImageFile(f, { maxDim: 960, quality: 0.88 });
+            paint();
+          } catch (_) {
+            showToast('표지 이미지를 읽지 못했어요.');
+          }
         };
         inp.click();
       };
@@ -2270,11 +3675,10 @@
         <div class="sheet" onclick="event.stopPropagation()">
           <div class="sheet-hd"><h3>${esc(book.title)}</h3></div>
           <div class="sheet-bd" style="display:flex;flex-direction:column;gap:12px">
-            <label class="ios-search-box" style="display:flex">
-              <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-              <input id="iosRdSearch" type="search" placeholder="이 책 안에서 대사·단어 검색…" value="${esc(state.readerSearch)}">
-            </label>
             <div class="group">
+              <div class="group-row" id="iosActSearch" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">🔍 이 책 전체에서 대사·단어 검색</div>
+              </div>
               <div class="group-row" id="iosActFav" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">${book.favorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기에 추가'}</div>
               </div>
@@ -2297,8 +3701,13 @@
       </div>
     `;
     $('iosRdBackdrop').onclick = $('iosRdDone').onclick = () => { host.innerHTML = ''; };
-    $('iosRdSearch').oninput = e => { state.readerSearch = e.target.value; paintReaderStage(book, chapters); };
-    $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); host.innerHTML = ''; renderReader(); };
+    $('iosActSearch').onclick = () => {
+      host.innerHTML = '';
+      state.rdSearchOpen = true;
+      syncReaderSearchBar();
+      $('rdMobileSearchInp')?.focus();
+    };
+    $('iosActFav').onclick = async () => { book.favorite = !book.favorite; await S.saveBook(book); updateSidebarCounts(); host.innerHTML = ''; renderReader(); };
     $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('iosActQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
@@ -2308,12 +3717,31 @@
   function openBookDetailSheet(book) {
     const host = $('sheetHost');
     const cachedCnt = Object.keys(book.offlineImages || {}).length;
+    const done = isBookDone(book);
+    const hasProg = Boolean((book.progress?.ratio || 0) > 0 || book.progress?.lastReadAt);
     host.innerHTML = `
       <div class="sheet-backdrop" id="dtBackdrop">
         <div class="sheet" onclick="event.stopPropagation()">
           <div class="sheet-hd"><h3>『${esc(book.title)}』 관리</h3></div>
           <div class="sheet-bd">
             <div class="group">
+              <div class="group-row">
+                <div class="grow">
+                  <div style="font-weight:550">${book.favorite ? '★ 즐겨찾기 도서' : '☆ 즐겨찾기에 추가'}</div>
+                  <div class="small sub">서재 왼쪽의 [즐겨찾기] 목록에서 빠르게 모아 볼 수 있어요</div>
+                </div>
+                <button class="btn ${book.favorite ? 'soft' : ''}" id="dtToggleFav">${book.favorite ? '즐겨찾기 해제' : '★ 즐겨찾기'}</button>
+              </div>
+              <div class="group-row">
+                <div class="grow">
+                  <div style="font-weight:550">읽기 상태 · 진도 관리 (${done ? '완독' : `${Math.round((book.progress?.ratio || 0) * 100)}%`})</div>
+                  <div class="small sub">완독 서재로 옮기거나 처음부터 다시 읽도록 진도를 초기화해요</div>
+                </div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  ${!done ? `<button class="btn small" id="dtMarkDone">완독 표시</button>` : ''}
+                  ${hasProg ? `<button class="btn small" id="dtResetProg">진도 초기화</button>` : ''}
+                </div>
+              </div>
               <div class="group-row">
                 <div class="grow">
                   <div style="font-weight:550">1회성 암호화 QR로 폰 · 태블릿 · PC에 보내기</div>
@@ -2331,7 +3759,7 @@
               <div class="group-row">
                 <div class="grow">
                   <div style="font-weight:550">단독 소장본 (.html) 파일로 내보내기</div>
-                  <div class="small sub">리더 화면·표지·형광펜·삽화를 파일 하나로 박제해요 (네트워크 통신 0바이트 파일 이동)</div>
+                  <div class="small sub">리더 화면·표지·형광펜·스티커·삽화를 파일 하나로 박제해요 (네트워크 통신 0바이트 파일 이동)</div>
                 </div>
                 <button class="btn" id="dtOpenHtml">소장본 .html</button>
               </div>
@@ -2363,6 +3791,42 @@
       </div>
     `;
     $('dtBackdrop').onclick = $('dtClose').onclick = () => { host.innerHTML = ''; };
+    $('dtToggleFav').onclick = async () => {
+      book.favorite = !book.favorite;
+      await S.saveBook(book);
+      updateSidebarCounts();
+      renderMain();
+      openBookDetailSheet(book);
+    };
+    if ($('dtMarkDone')) {
+      $('dtMarkDone').onclick = async () => {
+        const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+        book.progress = {
+          chapter: Math.max(0, chs.length - 1),
+          scrollRatio: 1,
+          pagedIndex: 0,
+          turnsPerChapter: state.prefs.turnsPerChapter,
+          ratio: 1,
+          completed: true,
+          lastReadAt: new Date().toISOString(),
+        };
+        await S.saveBookProgress(book);
+        updateSidebarCounts();
+        renderMain();
+        openBookDetailSheet(book);
+        showToast(`『${book.title}』을 완독으로 표시했어요!`);
+      };
+    }
+    if ($('dtResetProg')) {
+      $('dtResetProg').onclick = async () => {
+        book.progress = { chapter: 0, ratio: 0, scrollRatio: 0, pagedIndex: 0, completed: false, lastReadAt: null };
+        await S.saveBookProgress(book);
+        updateSidebarCounts();
+        renderMain();
+        openBookDetailSheet(book);
+        showToast('읽기 진도를 초기화했어요.');
+      };
+    }
     $('dtOpenQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('dtOpenCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('dtOpenHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
@@ -2403,14 +3867,27 @@
     };
   }
 
-  function openImageLightbox(book, src, origUrl) {
+  function openImageLightbox(book, src, origUrl, insId = null) {
     const host = $('lightboxHost');
+    const ins = insId ? (book.insertedImages || []).find(x => x.id === insId) : null;
     host.innerHTML = `
       <div class="lightbox" id="lbWrap">
-        <img src="${esc(src)}" alt="">
-        <div style="display:flex;gap:8px">
-          <button class="btn primary" id="lbSetCover">이 삽화를 책 표지로 지정</button>
-          <button class="btn" id="lbClose">닫기 (Esc)</button>
+        <img src="${esc(src)}" alt="${esc(ins?.caption || '')}">
+        ${ins ? `
+          <div id="lbCapArea" style="color:rgba(255,255,255,.86);font-size:13px;max-width:min(560px,90vw);text-align:center" onclick="event.stopPropagation()">
+            ${ins.caption ? `<span>${esc(ins.caption)}</span>` : `<span style="opacity:.6">캡션 없음</span>`}
+          </div>
+        ` : ''}
+        <div style="display:flex;gap:7px;flex-wrap:wrap;justify-content:center" onclick="event.stopPropagation()">
+          ${ins ? `
+            <button type="button" class="btn" id="lbEditCap">✎ 캡션</button>
+            <button type="button" class="btn" id="lbMoveUp">↑ 위 문단</button>
+            <button type="button" class="btn" id="lbMoveDown">↓ 아래 문단</button>
+            <button type="button" class="btn" id="lbAddPair">+ 옆에 사진 추가</button>
+          ` : ''}
+          <button type="button" class="btn primary" id="lbSetCover">이 삽화를 책 표지로 지정</button>
+          ${ins ? `<button type="button" class="btn danger" id="lbDelIns">삽화 삭제</button>` : ''}
+          <button type="button" class="btn" id="lbClose">닫기 (Esc)</button>
         </div>
       </div>
     `;
@@ -2422,6 +3899,47 @@
       host.innerHTML = '';
       showToast('선택한 삽화를 책 표지로 지정했어요!');
     };
+    if (ins) {
+      $('lbEditCap').onclick = () => {
+        const area = $('lbCapArea');
+        if (!area) return;
+        area.innerHTML = `
+          <div style="display:flex;gap:6px;align-items:center;justify-content:center">
+            <input class="inp" id="lbCapInp" value="${esc(ins.caption || '')}" placeholder="삽화 캡션 입력…" style="width:min(280px,65vw)">
+            <button type="button" class="btn primary" id="lbCapSave">저장</button>
+          </div>
+        `;
+        const inp = $('lbCapInp');
+        inp?.focus();
+        const saveFn = async () => {
+          ins.caption = inp.value.trim();
+          await S.saveBook(book);
+          host.innerHTML = '';
+          preserveReaderPositionAndRender();
+          showToast('삽화 캡션을 저장했어요!');
+        };
+        $('lbCapSave').onclick = saveFn;
+        inp.onkeydown = ev => { if (ev.key === 'Enter') saveFn(); };
+      };
+      $('lbMoveUp').onclick = async () => {
+        const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+        host.innerHTML = '';
+        await moveInsertedImage(book, chs[state.chapterIdx], ins.id, -1);
+      };
+      $('lbMoveDown').onclick = async () => {
+        const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+        host.innerHTML = '';
+        await moveInsertedImage(book, chs[state.chapterIdx], ins.id, 1);
+      };
+      $('lbAddPair').onclick = () => {
+        host.innerHTML = '';
+        triggerInlineImagePicker({ turnId: ins.turnId, turnNo: ins.turnNo, pIdx: ins.pIdx ?? 0, pos: ins.pos || 'after' });
+      };
+      $('lbDelIns').onclick = async () => {
+        host.innerHTML = '';
+        await deleteInsertedImage(book, ins.id);
+      };
+    }
   }
 
   // ---------- 6.4 동의 기반 1회성 종단간 암호화 QR 기기 전송 (평소 외부 통신 0바이트 · 제작자/서버 저장 0바이트) ----------
@@ -2468,7 +3986,7 @@
           <strong>아래 시작 버튼을 눌렀을 때만 1회성 암호화 중계 통로가 잠시 열려요</strong>
         </div>
         <p class="qr-consent-summary">
-          평소 서재 이용 시에는 외부 통신이 <b>0바이트</b>이며, <b>제작자(운영자) 측 서버·DB·로그 저장은 아예 존재하지 않아요(0%).</b>
+          평소 서재 이용 시에는 <b>대화·일기 데이터의 외부 전송이 0바이트</b>이며(웹페이지·웹폰트·외부 삽화 이미지 로드 등 일반 웹 리소스 제외), <b>제작자(운영자) 측 서버·DB·로그 저장은 아예 존재하지 않아요(0%).</b>
           QR 전송을 시작할 때만 내 브라우저에서 <b>AES-256 종단간 암호화</b>한 조각이 공개 중계 서버를 통해 상대 기기로 <b>저장 없이(Retain=0) 1회 실시간 전달</b>된 뒤 즉시 파기돼요.
         </p>
         <details class="qr-more-details">
@@ -2481,13 +3999,13 @@
             <div>
               <b>2. 제작자 측 &amp; 중계 서버 저장 0바이트 구조</b><br>
               • <b>제작자 측 무저장(100%)</b>: 이 웹 서재는 순수 정적 페이지(GitHub Pages)로만 돌아가며, 제작자가 운영하는 백엔드 서버·데이터베이스·애널리틱스·전송 기록 자체가 아예 없어요. 내 브라우저에도 QR 코드나 전송 이력을 일절 남기지 않아요.<br>
-              • <b>종단간 암호화(AES-256-GCM)</b>: 8자리 일회용 난수 코드(<code>32^8 ≈ 1조 995억</code> 조합 · <code>PBKDF2 15만 회</code>)로 <b>대화 본문은 물론 책 제목·턴 수까지 전부 내 기기 안에서 암호화</b>한 뒤 내보내요. 중계 브로커도 암호문 외에는 내용을 절대 복호화할 수 없어요.<br>
-              • <b>무보관 · 1회성 즉시 파기</b>: 브로커 보관 옵션을 완전히 끈 상태(<code>Retain=0 · CleanSession=1 · QoS=0</code>)로 통과만 시키며, <b>1대 수신 완료 · 창 닫기 · 3분 경과 시 즉시 소켓 종료 및 메모리 0 덮어쓰기(<code>fill(0)</code>)</b>로 파기돼요. 스캔한 주소의 <code>#qr=...</code> 해시도 열자마자 주소창에서 즉시 지워져요.
+              • <b>종단간 암호화(AES-256-GCM)</b>: 12자리 일회용 난수 코드(<code>32^12 ≈ 115경</code> 조합 · <code>PBKDF2 30만 회</code>)로 <b>중계 채널(토픽명)과 AES-256 암호화 키를 함께 파생</b>하고, <b>대화 본문은 물론 책 제목·턴 수까지 전부 내 기기 안에서 암호화</b>한 뒤 내보내요. 중계 브로커도 암호문 외에는 내용을 절대 복호화할 수 없어요.<br>
+              • <b>무보관 · 단일 브로커 우선 · 1회성 즉시 파기</b>: 평소에는 1순위 브로커 1곳만 연결(실패 시에만 예비 브로커 전환)하고 보관 옵션을 완전히 끈 상태(<code>Retain=0 · CleanSession=1 · QoS=0</code>)로 통과만 시키며, <b>1대 수신 완료 · 창 닫기 · 3분 경과 시 즉시 소켓 종료 및 메모리 0 덮어쓰기(<code>fill(0)</code>)</b>로 파기돼요. 스캔한 주소의 <code>#qr=...</code> 해시도 열자마자 주소창에서 즉시 지워져요.
             </div>
             <div>
               <b>3. 솔직한 한계 및 주의사항 (꼭 확인해 주세요)</b><br>
               • <b>네트워크 접속 IP 메타데이터</b>: 채팅 내용과 제목은 암호화되어 누구도 알 수 없지만, QR 전송을 켜 둔 몇 초~3분 동안에는 인터넷 통신 특성상 공개 중계 브로커에 <b>두 기기의 일반 네트워크 접속 정보(IP 주소·접속 시각·암호문 패킷 크기)</b>가 일반 웹사이트 접속처럼 지나가게 돼요.<br>
-              • <b>코드 노출 금지</b>: QR 화면이나 8자리 코드를 공개 게시판·타인에게 보여 주면 유효시간(3분) 안에 첫 1명이 받아갈 수 있으니 반드시 <b>내 기기끼리만 스캔</b>해 주세요.<br>
+              • <b>코드 노출 금지</b>: QR 화면이나 12자리 코드를 공개 게시판·타인에게 보여 주면 유효시간(3분) 안에 첫 1명이 받아갈 수 있으니 반드시 <b>내 기기끼리만 스캔</b>해 주세요.<br>
               • <b>방화벽 환경</b>: 일부 회사·학교·공공 와이파이에서는 WebSocket 포트(8084/8884)가 차단되어 연결되지 않을 수 있어요.<br>
               • <b>외부 통신이 단 1바이트도 싫다면</b>: QR 대신 책의 <b>[소장본 .html]</b>이나 설정의 <b>[전체 백업 ZIP 받기]</b> 파일을 에어드롭·케이블·파일 앱으로 직접 옮기면 네트워크 중계를 전혀 거치지 않고 100% 오프라인 파일로 이동할 수 있어요.
             </div>
@@ -2599,7 +4117,7 @@
           bodyInnerHtml = `
             ${scopeBarHtml}
             <div class="qr-box-wrap" id="qrLiveSendBox">
-              <div class="small sub">1회용 8자리 암호화 키와 QR을 준비하는 중…</div>
+              <div class="small sub">1회용 12자리 암호화 키와 QR을 준비하는 중…</div>
             </div>
           `;
         }
@@ -2608,9 +4126,9 @@
           ${inAppBanner}
           <div style="display:flex;flex-direction:column;gap:10px">
             <div class="small sub" style="line-height:1.55">
-              보내는 기기(PC·폰·태블릿) 화면에 띄운 <b>QR을 기본 카메라로 스캔</b>하거나, 아래에 <b>8자리 일회용 코드</b>를 입력한 뒤 시작 버튼을 눌러 주세요. (버튼을 누르기 전까지는 외부 서버에 연결되지 않아요)
+              보내는 기기(PC·폰·태블릿) 화면에 띄운 <b>QR을 기본 카메라로 스캔</b>하거나, 아래에 <b>12자리 일회용 코드</b>를 입력한 뒤 시작 버튼을 눌러 주세요. (버튼을 누르기 전까지는 외부 서버에 연결되지 않아요)
             </div>
-            <input class="inp qr-pin-input" id="qrRxCodeInp" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="11" placeholder="ABCD - 2345" value="${esc(Q.formatTransferCode(prefillCode))}">
+            <input class="inp qr-pin-input" id="qrRxCodeInp" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="18" placeholder="ABCD - EFGH - 2345" value="${esc(Q.formatTransferCode(prefillCode))}">
             <button type="button" class="btn primary big" id="qrAgreeStartRx" style="width:100%;justify-content:center;padding:11px 16px;font-weight:650">
               위 설명 확인 · 암호화 연결로 지금 받기
             </button>
@@ -2647,7 +4165,7 @@
       $('qrFootClose').onclick = closeSheet;
 
       $('qrModeSeg').onclick = e => {
-        const nextM = e.target.dataset?.qm;
+        const nextM = e.target.closest('button')?.dataset?.qm;
         if (!nextM || nextM === curTab) return;
         closeActiveQrSession();
         senderConsented = false;
@@ -2657,7 +4175,7 @@
 
       if ($('qrScopeSeg')) {
         $('qrScopeSeg').onclick = e => {
-          const sc = e.target.dataset?.sc;
+          const sc = e.target.closest('button')?.dataset?.sc;
           if (!sc || sc === sendScope) return;
           closeActiveQrSession();
           sendScope = sc;
@@ -2669,7 +4187,7 @@
       if ($('qrOpenExtChrome')) {
         $('qrOpenExtChrome').onclick = () => {
           const codeNow = Q.normalizeOneTimeCode($('qrRxCodeInp')?.value || prefillCode);
-          const target = codeNow.length === 8
+          const target = codeNow.length === 12
             ? `${location.origin}${location.pathname}#qr=${codeNow}`
             : `${location.origin}${location.pathname}`;
           Q.openExternalChromeOnAndroid(target);
@@ -2721,7 +4239,7 @@
             if (st.phase === 'connecting') {
               statusEl.textContent = '암호화 임시 중계 채널을 여는 중…';
             } else if (st.phase === 'waiting') {
-              statusEl.textContent = '연결 준비 완료! 받는 기기(폰·태블릿) 카메라로 스캔하거나 8자리 코드를 입력해 주세요 (3분 후 자동 파기)';
+              statusEl.textContent = '연결 준비 완료! 받는 기기(폰·태블릿) 카메라로 스캔하거나 12자리 코드를 입력해 주세요 (3분 후 자동 파기)';
             } else if (st.phase === 'preparing') {
               statusEl.textContent = '받는 기기 확인됨 · 데이터를 압축하고 AES-256으로 암호화하는 중…';
               if (barWrap) barWrap.hidden = false;
@@ -2746,19 +4264,36 @@
         $('qrLiveSendBox').innerHTML = `
           <div class="small" style="font-weight:620">${esc(summary)} · 원본 ${fmtByteSize(sess.rawBytesLength)}</div>
           <div class="qr-svg-card">${sess.qrSvg}</div>
-          <div class="qr-code-pill" title="일회용 8자리 암호화 키">${esc(sess.formattedCode)}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center">
+            <div class="qr-code-pill" title="일회용 12자리 암호화 키"><span class="qr-code-num">${esc(sess.formattedCode)}</span></div>
+            <span class="tag blue num" id="qrExpireCountdown">03:00 남음</span>
+          </div>
           <div id="qrSendPhaseTxt" class="small sub" style="max-width:410px;line-height:1.5">암호화 임시 중계 채널을 여는 중…</div>
           <div class="prog-bar" id="qrSendProgWrap" style="width:100%" hidden><i id="qrSendProgFill" style="width:0%"></i></div>
           <div style="display:flex;gap:7px;flex-wrap:wrap;justify-content:center;margin-top:2px">
-            <button type="button" class="btn small" id="qrCopyCodeBtn">8자리 코드 복사</button>
+            <button type="button" class="btn small" id="qrCopyCodeBtn">12자리 코드 복사</button>
             <button type="button" class="btn small" id="qrCopyLinkBtn">일회용 링크 복사</button>
             <button type="button" class="btn small" id="qrRegenBtn">새 QR 재발급</button>
             <button type="button" class="btn danger small" id="qrStopNowBtn">연결 즉시 끊기</button>
           </div>
         `;
 
+        if (sess.expiresAt) {
+          const tickCountdown = () => {
+            const el = $('qrExpireCountdown');
+            if (!el) { clearInterval(qrCountdownTimer); qrCountdownTimer = 0; return; }
+            const remSec = Math.max(0, Math.ceil((sess.expiresAt - Date.now()) / 1000));
+            const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+            const ss = String(remSec % 60).padStart(2, '0');
+            el.textContent = remSec > 0 ? `${mm}:${ss} 남음` : '만료됨';
+            if (remSec <= 0) { clearInterval(qrCountdownTimer); qrCountdownTimer = 0; }
+          };
+          tickCountdown();
+          qrCountdownTimer = setInterval(tickCountdown, 1000);
+        }
+
         $('qrCopyCodeBtn').onclick = async () => {
-          try { await navigator.clipboard.writeText(sess.code); showToast('8자리 일회용 코드를 복사했어요!'); } catch (_) {}
+          try { await navigator.clipboard.writeText(sess.code); showToast('12자리 일회용 코드를 복사했어요!'); } catch (_) {}
         };
         $('qrCopyLinkBtn').onclick = async () => {
           try { await navigator.clipboard.writeText(sess.qrUrl); showToast('일회용 전송 링크를 복사했어요! (내 기기에서만 열어 주세요)'); } catch (_) {}
@@ -2786,8 +4321,8 @@
       const progFill = $('qrRxProgFill');
       const btn = $('qrAgreeStartRx');
 
-      if (cleanCode.length !== 8) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:var(--down)">보내는 화면에 적힌 8자리 일회용 코드(영문·숫자)를 입력해 주세요.</span>`;
+      if (cleanCode.length !== 12) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:var(--down)">보내는 화면에 적힌 12자리 일회용 코드(영문·숫자)를 입력해 주세요.</span>`;
         $('qrRxCodeInp')?.focus();
         return;
       }
@@ -2838,7 +4373,7 @@
 
   function checkUrlQrHash() {
     const h = String(location.hash || '');
-    const m = h.match(/^#qr=([A-Za-z0-9_-]{6,16})$/i);
+    const m = h.match(/^#qr=([A-Za-z0-9_-]{8,20})$/i);
     if (!m) return;
     const scannedCode = Q.normalizeOneTimeCode(m[1]);
     // 주소창과 브라우저 히스토리에서 일회용 코드 해시(#qr=...)를 즉시 소거
@@ -2940,7 +4475,7 @@
               <div class="small sub">지정한 내 컴퓨터 폴더 안에 모든 책(<code>books/</code>), 플레이 다이어리(<code>diary/</code>), 내 스티커가 파일로 실시간 자동 저장돼요. 브라우저 캐시를 지워도 절대 날아가지 않아요.</div>
             </div>
             <div style="display:flex;gap:6px">
-              <button class="btn primary" id="stConnectFolder">${liveFolder ? '다른 폴더 고르기' : '폴더 선택하기'}</button>
+              <button class="btn ${liveFolder ? '' : 'primary'}" id="stConnectFolder">${liveFolder ? '다른 폴더 고르기' : '폴더 선택하기'}</button>
               ${liveFolder ? `<button class="btn" id="stDisconnectFolder">연결 해제</button>` : ''}
             </div>
           </div>
@@ -2958,21 +4493,21 @@
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">1회성 종단간 암호화 QR · 코드 전송 (케이블 없이 PC ↔ 폰 이동)</div>
-                <div class="small sub">시작 버튼을 눌렀을 때만 8자리 일회용 키(<code>AES-256</code>)로 암호화해 무저장(<code>Retain=0</code>) 임시 중계로 1회 전달하고 즉시 파기해요. 제작자 측 서버·DB 저장은 0%이며, 중계 주의사항은 창 안의 <b>[자세히 보기]</b>에 투명하게 공개되어 있어요.</div>
+                <div class="small sub">시작 버튼을 눌렀을 때만 12자리 일회용 키(<code>AES-256</code>)로 암호화해 무저장(<code>Retain=0</code>) 임시 중계로 1회 전달하고 즉시 파기해요. 제작자 측 서버·DB 저장은 0%이며, 중계 주의사항은 창 안의 <b>[자세히 보기]</b>에 투명하게 공개되어 있어요.</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <button class="btn" id="stQrReceive">코드로 받기</button>
-                <button class="btn primary" id="stQrSend">QR로 보내기</button>
+                <button class="btn" id="stQrSend">QR로 보내기</button>
               </div>
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip · 외부 통신 0바이트)</div>
+                <div style="font-weight:550">전체 서재 + 다이어리 + 내 스티커 백업 (.zip · 외부 중계 0바이트)</div>
                 <div class="small sub">중계 서버조차 전혀 거치지 않고 지금 서재의 책 ${state.books.length}권과 일기 ${state.diaryMap.size}개, 커스텀 스티커 ${state.customStickers.length}개를 ZIP 파일 하나로 묶어 저장해요. 에어드롭·파일 앱·케이블로 옮긴 뒤 불러오면 그대로 복원돼요!</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 ${canShareFiles() ? `<button class="btn" id="stShareZip">파일 공유</button>` : ''}
-                <button class="btn primary" id="stExportZip">전체 백업 ZIP 받기</button>
+                <button class="btn" id="stExportZip">전체 백업 ZIP 받기</button>
               </div>
             </div>
             <div class="group-row">
@@ -2993,7 +4528,7 @@
                 <div style="font-weight:550">크랙 라이브러리 연동 유저스크립트 설치 (PC Tampermonkey)</div>
                 <div class="small sub">2,000턴이 넘는 초장편 채팅방도 <b>1턴부터 끝까지 빠짐없이</b> 읽어 서재로 바로 꽂거나 전체 <code>.json</code> 파일로 내려받을 수 있어요! (※ 일반 CCD 다운로더는 기본 1,000턴 제한으로 앞부분이 잘릴 수 있어요)</div>
               </div>
-              <a class="btn primary" href="${esc(userscriptUrl)}" target="_blank" rel="noopener">유저스크립트 설치</a>
+              <a class="btn" href="${esc(userscriptUrl)}" target="_blank" rel="noopener">유저스크립트 설치</a>
             </div>
           </div>
         </div>
@@ -3006,7 +4541,7 @@
                 <div style="font-weight:550">${isRunningStandalone() ? '✓ 현재 독립 앱으로 실행 중이에요' : '바탕화면 · 독(Dock) · 폰 홈 화면에 앱으로 설치'}</div>
                 <div class="small sub">앱으로 추가해 두면 인터넷이 없는 오프라인에서도 내 서재와 다이어리를 바로 열 수 있어요.</div>
               </div>
-              <button class="btn primary" id="stInstallApp" ${isRunningStandalone() ? 'disabled' : ''}>${isRunningStandalone() ? '설치됨' : '앱으로 설치'}</button>
+              <button class="btn" id="stInstallApp" ${isRunningStandalone() ? 'disabled' : ''}>${isRunningStandalone() ? '설치됨' : '앱으로 설치'}</button>
             </div>
             <div class="group-row">
               <div class="grow">
@@ -3021,8 +4556,8 @@
             </div>
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">평소 외부 통신 0바이트 · 제작자 측 서버/DB 저장 0%</div>
-                <div class="small sub">제작자가 운영하는 수집 서버·DB·애널리틱스·추적 코드는 단 한 줄도 없으며 모든 데이터는 내 기기 로컬에만 보관돼요. <b>[QR 전송]</b>도 사용자가 설명을 확인하고 시작 버튼을 눌렀을 때만 무저장(<code>Retain=0</code>) 종단간 암호화 중계를 1회성으로 잠시 거쳐요.</div>
+                <div style="font-weight:550">대화·일기 데이터 외부 전송 0바이트 · 제작자 측 서버/DB 저장 0%</div>
+                <div class="small sub">제작자가 운영하는 수집 서버·DB·애널리틱스·추적 코드는 단 한 줄도 없으며 모든 대화와 일기는 내 기기 로컬에만 보관돼요(웹페이지·웹폰트·외부 삽화 로드 등 일반 웹 리소스 제외). <b>[QR 전송]</b>도 사용자가 설명을 확인하고 시작 버튼을 눌렀을 때만 무저장(<code>Retain=0</code>) 종단간 암호화 중계를 1회성으로 잠시 거쳐요.</div>
               </div>
               <span class="tag green">무저장 · 투명 공개</span>
             </div>
@@ -3060,7 +4595,7 @@
       };
     }
     $('stThemeSeg').onclick = async e => {
-      const th = e.target.dataset?.th; if (!th) return;
+      const th = e.target.closest('button')?.dataset?.th; if (!th) return;
       state.prefs.appTheme = th;
       await savePrefs();
       renderSettingsView();
@@ -3138,10 +4673,14 @@
 
   function closePopovers() {
     state.aaOpen = false;
+    state.rdMoreOpen = false;
     state.stickerTrayOpen = false;
     $('popoverHost').innerHTML = '';
     $('btnRdAa')?.classList.remove('on');
+    $('btnRdMore')?.classList.remove('on');
     $('btnRdSticker')?.classList.remove('on');
+    $('btnQsSticker')?.classList.remove('soft');
+    $('btnDiarySticker')?.classList.remove('soft');
   }
 
   function isMobileViewport() {
@@ -3171,10 +4710,12 @@
         else setNav('settings');
       };
     }
-    $('btnImportMain').onclick = () => {
-      if (isMobileViewport()) setSideCollapsed(true);
-      $('fileInput').click();
-    };
+    if ($('btnImportMain')) {
+      $('btnImportMain').onclick = () => {
+        if (isMobileViewport()) setSideCollapsed(true);
+        $('fileInput').click();
+      };
+    }
     if ($('btnQrSide')) {
       $('btnQrSide').onclick = () => {
         if (isMobileViewport()) setSideCollapsed(true);
@@ -3210,6 +4751,18 @@
 
     // 파일 인풋
     $('fileInput').onchange = async e => { await handleFiles(e.target.files); e.target.value = ''; };
+    if ($('inlineImgInput')) {
+      $('inlineImgInput').onchange = async e => {
+        const files = [...(e.target.files || [])];
+        e.target.value = '';
+        if (!files.length || !state.readingBookId) return;
+        const book = state.books.find(b => b.id === state.readingBookId);
+        const chs = book ? P.splitBookChapters(book, state.prefs.turnsPerChapter) : [];
+        const anchor = pendingInlineTarget || (book ? findFallbackVisibleAnchor(book, chs[state.chapterIdx]) : null);
+        pendingInlineTarget = null;
+        if (book && anchor) await insertImagesAtAnchor(book, files, anchor);
+      };
+    }
     $('stickerUploadInput').onchange = async e => {
       const files = [...(e.target.files || [])];
       for (const f of files) await S.addCustomSticker(f);
@@ -3219,28 +4772,128 @@
       showToast(`내 PNG 스티커 ${files.length}개를 추가했어요!`);
     };
 
-    // 화면 전체 드래그 앤 드롭
+    // 리더에서 Ctrl+V 클립보드 이미지 바로 붙여넣기 (노션 스타일)
+    window.addEventListener('paste', async e => {
+      if (!state.readingBookId) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      const items = [...(e.clipboardData?.items || [])];
+      const imgFiles = items
+        .filter(it => it.kind === 'file' && /^image\//i.test(it.type || ''))
+        .map(it => it.getAsFile())
+        .filter(Boolean);
+      if (!imgFiles.length) return;
+      e.preventDefault();
+      const book = state.books.find(b => b.id === state.readingBookId);
+      if (!book) return;
+      const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
+      const anchor = findFallbackVisibleAnchor(book, chs[state.chapterIdx]);
+      if (!anchor) return;
+      closePopovers();
+      await insertImagesAtAnchor(book, imgFiles, anchor);
+    });
+
+    // 화면 전체 드래그 앤 드롭 (리더 열람 중 이미지를 끌어오면 문단 사이 노션식 삽화 슬롯 활성화!)
     let dragDepth = 0;
+    let activeDragSeam = null;
+    const clearActiveDragSeam = () => {
+      if (activeDragSeam) {
+        activeDragSeam.classList.remove('drag-over');
+        const b = activeDragSeam.querySelector('.nv-seam-btn');
+        if (b) b.textContent = '+ 여기에 삽화 넣기';
+        activeDragSeam = null;
+      }
+    };
+    const isDraggingImages = dt => {
+      if (!dt) return false;
+      if (dt.items && dt.items.length) {
+        const fileItems = [...dt.items].filter(it => it.kind === 'file');
+        if (fileItems.length && fileItems.every(it => /^image\//i.test(it.type || ''))) return true;
+      }
+      if (dt.files && dt.files.length) {
+        const files = [...dt.files];
+        if (files.every(f => /^image\//i.test(f.type || '') || /\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(f.name || ''))) return true;
+      }
+      return false;
+    };
+    const locateNearestReaderSeam = (clientX, clientY) => {
+      const bodyHost = $('readerBodyHost');
+      if (!bodyHost) return null;
+      const seams = [...bodyHost.querySelectorAll('.nv-insert-seam')];
+      if (!seams.length) return null;
+      const isPaged = state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1';
+      let best = null, bestScore = Infinity;
+      for (const s of seams) {
+        const r = s.getBoundingClientRect();
+        if (r.width <= 0) continue;
+        if (isPaged && (clientX < r.left - 36 || clientX > r.right + 36)) continue;
+        const dy = Math.abs(r.top - clientY);
+        if (dy < bestScore) { bestScore = dy; best = s; }
+      }
+      return best || seams[seams.length - 1];
+    };
+
     window.addEventListener('dragenter', e => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        dragDepth++;
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      dragDepth++;
+      if (state.readingBookId && isDraggingImages(e.dataTransfer)) {
+        $('dropOverlay').hidden = true;
+      } else {
         $('dropOverlay').hidden = false;
       }
     });
     window.addEventListener('dragover', e => {
-      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      if (state.readingBookId && isDraggingImages(e.dataTransfer)) {
+        $('dropOverlay').hidden = true;
+        const near = locateNearestReaderSeam(e.clientX, e.clientY);
+        if (near !== activeDragSeam) {
+          clearActiveDragSeam();
+          if (near) {
+            activeDragSeam = near;
+            near.classList.add('drag-over');
+            const b = near.querySelector('.nv-seam-btn');
+            if (b) b.textContent = '+ 여기에 놓아서 삽화 넣기';
+          }
+        }
+      }
     });
     window.addEventListener('dragleave', () => {
       dragDepth = Math.max(0, dragDepth - 1);
-      if (!dragDepth) $('dropOverlay').hidden = true;
+      if (!dragDepth) {
+        $('dropOverlay').hidden = true;
+        clearActiveDragSeam();
+      }
     });
     window.addEventListener('drop', async e => {
       dragDepth = 0;
       $('dropOverlay').hidden = true;
-      if (e.dataTransfer?.files?.length) {
-        e.preventDefault();
-        await handleFiles(e.dataTransfer.files);
+      const droppedSeam = activeDragSeam;
+      clearActiveDragSeam();
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+
+      if (isDraggingImages(e.dataTransfer)) {
+        if (!state.readingBookId) {
+          showToast('책을 펼친 뒤 원하는 문단 사이에 이미지를 끌어다 놓으면 삽화로 들어가요!', 3200);
+          return;
+        }
+        const book = state.books.find(b => b.id === state.readingBookId);
+        if (!book) return;
+        const seam = droppedSeam || locateNearestReaderSeam(e.clientX, e.clientY);
+        const anchor = seam
+          ? {
+              turnId: seam.dataset.seamTid,
+              turnNo: seam.dataset.seamTno !== '' ? Number(seam.dataset.seamTno) : null,
+              pIdx: Number(seam.dataset.seamPidx) || 0,
+              pos: seam.dataset.seamPos || 'after',
+            }
+          : findFallbackVisibleAnchor(book, P.splitBookChapters(book, state.prefs.turnsPerChapter)[state.chapterIdx]);
+        if (anchor) await insertImagesAtAnchor(book, e.dataTransfer.files, anchor);
+        return;
       }
+
+      await handleFiles(e.dataTransfer.files);
     });
 
     // 빈 곳 터치/클릭 시 선택된 스티커 내려놓기 & 팝오버 닫기
@@ -3249,11 +4902,18 @@
         deselectAllStickers();
       }
     });
-    document.addEventListener('click', () => {
-      if ($('popoverHost').innerHTML && !state.stickerTrayOpen) {
-        closePopovers();
+    document.addEventListener('click', e => {
+      if (!$('popoverHost').innerHTML) return;
+      if (state.stickerTrayOpen) {
+        if (isMobileViewport() && !e.target.closest('#stTray')) {
+          closePopovers();
+        }
+        return;
       }
+      closePopovers();
     });
+
+    window.addEventListener('pagehide', flushPendingProgress);
 
     // 단축키
     window.addEventListener('keydown', e => {
@@ -3262,19 +4922,46 @@
         toggleSide();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.readingBookId) {
+        e.preventDefault();
+        if (isMobileViewport()) {
+          state.rdSearchOpen = true;
+          syncReaderSearchBar();
+          $('rdMobileSearchInp')?.focus();
+          $('rdMobileSearchInp')?.select();
+        } else {
+          $('rdSearchInp')?.focus();
+          $('rdSearchInp')?.select();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if ($('lightboxHost').innerHTML) { $('lightboxHost').innerHTML = ''; return; }
         if ($('sheetHost').innerHTML) { closeActiveQrSession(); $('sheetHost').innerHTML = ''; return; }
         if ($('popoverHost').innerHTML) { closePopovers(); return; }
+        if (state.readingBookId && (state.rdSearchOpen || state.readerSearch)) { clearReaderSearch(); return; }
+        if (state.readingBookId && state.drawerOpen) { state.drawerOpen = false; renderReader(); return; }
         if (state.readingBookId) { setNav('all'); return; }
       }
-      if (state.readingBookId && (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1')) {
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      if (state.readingBookId && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         const book = state.books.find(b => b.id === state.readingBookId);
         if (!book) return;
         const chs = P.splitBookChapters(book, state.prefs.turnsPerChapter);
-        if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); turnPage(-1, chs); }
-        else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); turnPage(1, chs); }
+        if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          e.preventDefault();
+          const nextCh = state.chapterIdx + (e.key === 'ArrowLeft' ? -1 : 1);
+          if (nextCh >= 0 && nextCh < chs.length) {
+            state.chapterIdx = nextCh;
+            state.pagedIndex = 0;
+            state.pendingRestore = null;
+            renderReader();
+          }
+          return;
+        }
+        if (state.prefs.layout === 'paged2' || state.prefs.layout === 'paged1') {
+          if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); turnPage(-1, chs); }
+          else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); turnPage(1, chs); }
+        }
       }
     });
 
@@ -3285,12 +4972,14 @@
       }
     });
 
-    // 크랙 연동 유저스크립트(crack-library.user.js)에서 바로 책 수신!
+    // 크랙 연동 유저스크립트(crack-library.user.js)에서 바로 책 수신! (허용 출처 검증)
+    const ALLOWED_BRIDGE_ORIGINS = new Set(['https://crack.wrtn.ai']);
     window.addEventListener('message', async e => {
+      if (!ALLOWED_BRIDGE_ORIGINS.has(e.origin)) return;
       const d = e.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'CRACK_LIBRARY_PING') {
-        e.source?.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.0.0' }, '*');
+        e.source?.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.0.0' }, e.origin);
         return;
       }
       if (d.type === 'CRACK_LIBRARY_PUSH_BOOK' && d.payload) {
@@ -3300,7 +4989,7 @@
             const r = await upsertImportedBook(parsed.book);
             openBookReader(r.book.id);
             showToast(r.updated ? `크랙에서 『${r.book.title}』 새 대화 턴을 업데이트했어요!` : `크랙에서 『${r.book.title}』 대화를 서재로 가져왔어요!`);
-            e.source?.postMessage({ type: 'CRACK_LIBRARY_IMPORT_OK', title: r.book.title }, '*');
+            e.source?.postMessage({ type: 'CRACK_LIBRARY_IMPORT_OK', title: r.book.title }, e.origin);
           }
         } catch (err) {
           showToast('크랙에서 보낸 대화를 읽는 중 오류가 났어요: ' + err.message, 4500);
@@ -3308,7 +4997,9 @@
       }
     });
     if (window.opener) {
-      try { window.opener.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.0.0' }, '*'); } catch (_) {}
+      for (const orig of ALLOWED_BRIDGE_ORIGINS) {
+        try { window.opener.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.0.0' }, orig); } catch (_) {}
+      }
     }
   }
 
@@ -3324,10 +5015,25 @@
         await S.idb.setKv('readerPrefs', state.prefs);
       }
     }
+    const savedQuoteDraft = await S.idb.getKv('quoteDraft').catch(() => null);
+    if (savedQuoteDraft && typeof savedQuoteDraft === 'object') {
+      state.quoteDraft = { ...state.quoteDraft, ...savedQuoteDraft };
+    }
     applyAppTheme();
 
     state.folderStatus = CAN_PICK_DIR ? await S.reconnectSavedFolder({ prompt: false }) : { state: 'none', name: '' };
     await reloadDataFromIdb();
+
+    // 빈 유령 다이어리 항목이 남아 있으면 자동 정리
+    let cleanedGhostDiary = false;
+    for (const [dt, ent] of [...state.diaryMap.entries()]) {
+      if (isDiaryEntryEmpty(ent)) {
+        state.diaryMap.delete(dt);
+        await S.deleteDiaryEntry(dt);
+        cleanedGhostDiary = true;
+      }
+    }
+    if (cleanedGhostDiary) updateSidebarCounts();
 
     // 이전 버전이 자동으로 넣어 두었던 샘플 예시 도서가 남아 있으면 자동 정리
     const autoSamples = state.books.filter(b =>
@@ -3369,7 +5075,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261226-13').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261229-18').then(reg => reg.update()).catch(() => {});
     }
   }
 

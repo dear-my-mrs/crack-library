@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 라이브러리 연동
 // @namespace    https://github.com/dear-my-mrs/crack-library
-// @version      1.2.0
+// @version      1.2.2
 // @icon         data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='5.5' x2='0' y2='122.5' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%232C9BFF'/%3E%3Cstop offset='1' stop-color='%23047CFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M122.5 64.0 L122.4 68.9 L122.0 73.2 L121.5 77.2 L120.7 81.1 L119.7 84.8 L118.4 88.4 L117.0 91.9 L115.3 95.2 L113.5 98.3 L111.4 101.3 L109.1 104.1 L106.7 106.7 L104.1 109.1 L101.3 111.4 L98.3 113.5 L95.2 115.3 L91.9 117.0 L88.4 118.4 L84.8 119.7 L81.1 120.7 L77.2 121.5 L73.2 122.0 L68.9 122.4 L64.0 122.5 L59.1 122.4 L54.8 122.0 L50.8 121.5 L46.9 120.7 L43.2 119.7 L39.6 118.4 L36.1 117.0 L32.8 115.3 L29.7 113.5 L26.7 111.4 L23.9 109.1 L21.3 106.7 L18.9 104.1 L16.6 101.3 L14.5 98.3 L12.7 95.2 L11.0 91.9 L9.6 88.4 L8.3 84.8 L7.3 81.1 L6.5 77.2 L6.0 73.2 L5.6 68.9 L5.5 64.0 L5.6 59.1 L6.0 54.8 L6.5 50.8 L7.3 46.9 L8.3 43.2 L9.6 39.6 L11.0 36.1 L12.7 32.8 L14.5 29.7 L16.6 26.7 L18.9 23.9 L21.3 21.3 L23.9 18.9 L26.7 16.6 L29.7 14.5 L32.8 12.7 L36.1 11.0 L39.6 9.6 L43.2 8.3 L46.9 7.3 L50.8 6.5 L54.8 6.0 L59.1 5.6 L64.0 5.5 L68.9 5.6 L73.2 6.0 L77.2 6.5 L81.1 7.3 L84.8 8.3 L88.4 9.6 L91.9 11.0 L95.2 12.7 L98.3 14.5 L101.3 16.6 L104.1 18.9 L106.7 21.3 L109.1 23.9 L111.4 26.7 L113.5 29.7 L115.3 32.8 L117.0 36.1 L118.4 39.6 L119.7 43.2 L120.7 46.9 L121.5 50.8 L122.0 54.8 L122.4 59.1Z' fill='url%28%23g%29'/%3E%3Cpath d='M28.5 38.5C39.5 34.8 50.8 36.6 60.5 43.2V91.8C50.8 85.4 39.5 83.8 28.5 87.4C26 88.2 24 86.4 24 83.8V42.4C24 40.3 25.9 39.4 28.5 38.5Z' fill='%23fff'/%3E%3Cpath d='M99.5 38.5C88.5 34.8 77.2 36.6 67.5 43.2V91.8C77.2 85.4 88.5 83.8 99.5 87.4C102 88.2 104 86.4 104 83.8V42.4C104 40.3 102.1 39.4 99.5 38.5Z' fill='%23fff'/%3E%3C/svg%3E
 // @description  크랙(crack.wrtn.ai) 2,000턴+ 장편 채팅과 크랙 페인터(AI 삽화)까지 1턴부터 빠짐없이 읽어 macOS 웹소설 리더·다이어리 「크랙 라이브러리」 서재로 보내거나 파일로 저장해요.
 // @author       dear-my-mrs
@@ -348,14 +348,18 @@
   }
 
   function extractActiveChain(messages) {
+    if (!Array.isArray(messages) || !messages.length) return [];
     const byTurn = new Map();
-    for (const m of messages) if (m.turnId && !byTurn.has(m.turnId)) byTurn.set(m.turnId, m);
+    for (const m of messages) if (m?.turnId && !byTurn.has(m.turnId)) byTurn.set(m.turnId, m);
     const chain = [], seen = new Set();
     let cur = messages[0] || null;
-    while (cur && !seen.has(cur.turnId)) {
+    while (cur && cur.turnId && !seen.has(cur.turnId)) {
       seen.add(cur.turnId);
       chain.push(cur);
       cur = cur.parentTurnId ? byTurn.get(cur.parentTurnId) : null;
+    }
+    if (chain.length <= 1 && messages.length > 2) {
+      return [...messages].reverse();
     }
     chain.reverse();
     return chain;
@@ -496,7 +500,9 @@
     const btnSend = root.getElementById('btnSend');
     const btnJson = root.getElementById('btnJson');
 
+    let cachedPayload = null;
     async function collectPayload() {
+      if (cachedPayload) return cachedPayload;
       ctrl = new AbortController();
       btnSend.disabled = true;
       btnJson.disabled = true;
@@ -516,11 +522,21 @@
       const payload = buildBookPayload(route, chat, chain, memories, painterData);
       const realTurns = payload.turns.filter(t => !t.prologue).length;
       statusEl.textContent = `총 ${realTurns.toLocaleString('ko-KR')}턴${painterData.count ? ` · AI 삽화 ${painterData.count}장` : ''} 완료!`;
+      cachedPayload = payload;
       return payload;
     }
 
     btnSend.onclick = async () => {
       const targetUrl = getLibraryUrl();
+      let targetOrigin = '';
+      try {
+        const parsedUrl = new URL(targetUrl);
+        if (!/^https?:$/i.test(parsedUrl.protocol)) throw new Error('지원하지 않는 주소 형식이에요.');
+        targetOrigin = parsedUrl.origin;
+      } catch {
+        statusEl.textContent = '서재 주소가 올바르지 않아요. Tampermonkey 메뉴에서 서재 주소를 확인해 주세요.';
+        return;
+      }
       const win = window.open(targetUrl, 'crack_library_window');
       if (!win) {
         statusEl.textContent = '브라우저 팝업이 차단되었어요. 팝업 허용 후 다시 누르거나 [전체 파일(.json) 받기]를 써 주세요!';
@@ -528,20 +544,41 @@
       }
 
       let ready = false;
+      let importConfirmed = false;
       const onMsg = ev => {
+        if (ev.origin !== targetOrigin || ev.source !== win) return;
         if (ev.data?.type === 'CRACK_LIBRARY_READY') ready = true;
+        if (ev.data?.type === 'CRACK_LIBRARY_IMPORT_OK') importConfirmed = true;
       };
       window.addEventListener('message', onMsg);
 
       try {
         const payload = await collectPayload();
+        if (win.closed) {
+          throw new Error('서재 탭이 닫혔어요. 아래 [전체 파일(.json) 받기]를 누르면 다시 불러오지 않고 즉시 파일로 저장돼요!');
+        }
         statusEl.textContent = '서재 화면으로 책을 넘기는 중…';
-        for (let i = 0; i < 30 && !ready; i++) {
-          try { win.postMessage({ type: 'CRACK_LIBRARY_PING' }, '*'); } catch {}
+        for (let i = 0; i < 40 && !ready && !win.closed; i++) {
+          try { win.postMessage({ type: 'CRACK_LIBRARY_PING' }, targetOrigin); } catch {}
           await new Promise(r => setTimeout(r, 250));
         }
-        win.postMessage({ type: 'CRACK_LIBRARY_PUSH_BOOK', payload }, '*');
+        if (win.closed) {
+          throw new Error('서재 탭이 닫혔어요. [전체 파일(.json) 받기]로 바로 저장할 수 있어요!');
+        }
+        if (!ready) {
+          throw new Error('서재 창과의 출처 확인(origin)에 실패했어요. [전체 파일(.json) 받기]로 안전하게 저장해 주세요!');
+        }
+        win.postMessage({ type: 'CRACK_LIBRARY_PUSH_BOOK', payload }, targetOrigin);
+        for (let i = 0; i < 16 && !importConfirmed && !win.closed; i++) {
+          await new Promise(r => setTimeout(r, 250));
+        }
         window.removeEventListener('message', onMsg);
+        if (!importConfirmed) {
+          statusEl.textContent = '서재 창 응답을 확인하지 못했어요. 서재에 책이 보이지 않으면 [전체 파일(.json) 받기]로 즉시 내려받아 넣어 주세요!';
+          btnSend.disabled = false;
+          btnJson.disabled = false;
+          return;
+        }
         close();
       } catch (err) {
         window.removeEventListener('message', onMsg);

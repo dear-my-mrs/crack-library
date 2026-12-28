@@ -9,11 +9,11 @@
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1e1e20" media="(prefers-color-scheme: dark)">
   <title>크랙 라이브러리 — 웹소설 서재 · 다이어리</title>
-  <link rel="icon" href="icons/icon.svg?v=20261226-13" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icons/icon-192.png?v=20261226-13">
-  <link rel="manifest" href="manifest.webmanifest?v=20261226-13">
-  <link rel="stylesheet" href="mac.css?v=20261226-13">
-  <link rel="stylesheet" href="app.css?v=20261226-13">
+  <link rel="icon" href="icons/icon.svg?v=20261229-18" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png?v=20261229-18">
+  <link rel="manifest" href="manifest.webmanifest?v=20261229-18">
+  <link rel="stylesheet" href="mac.css?v=20261229-18">
+  <link rel="stylesheet" href="app.css?v=20261229-18">
 </head>
 <body>
   <div class="app" id="app">
@@ -21,7 +21,7 @@
     <nav class="sidebar" id="sidebar" aria-label="서재 메뉴">
       <div class="side-top">
         <div class="brand">
-          <img src="icons/icon.svg?v=20261226-13" width="24" height="24" alt="" aria-hidden="true" style="display:block;flex:none">
+          <img src="icons/icon.svg?v=20261229-18" width="24" height="24" alt="" aria-hidden="true" style="display:block;flex:none">
           <span>크랙 라이브러리</span>
         </div>
         <button class="tbtn icon" id="btnCollapseSide" title="사이드바 접기 (Ctrl+B)" aria-label="사이드바 접기">
@@ -40,6 +40,11 @@
           <svg viewBox="0 0 20 20"><path d="M2.8 5.2C5.4 4.3 8 4.8 10 6.2c2-1.4 4.6-1.9 7.2-1v10.2c-2.6-.9-5.2-.4-7.2 1-2-1.4-4.6-1.9-7.2-1z"/></svg>
           <span>읽는 중</span>
           <span class="nav-n" id="cntReading">0</span>
+        </button>
+        <button class="nav" data-nav="done">
+          <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.8"/><path d="M6.9 10.2l2.1 2.2 4.2-4.5"/></svg>
+          <span>완독</span>
+          <span class="nav-n" id="cntDone">0</span>
         </button>
         <button class="nav" data-nav="fav">
           <svg viewBox="0 0 20 20"><path d="M10 3.3l2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 14.1l-4.2 2.2.8-4.7-3.4-3.3 4.7-.7z"/></svg>
@@ -79,27 +84,13 @@
         </button>
       </div>
 
-      <div class="side-footer">
-        <button class="folder-pill pc-fs-only" id="btnSideFolder" title="내 컴퓨터 폴더에 자동 저장해 캐시가 지워져도 영구 보관해요">
+      <div class="side-footer pc-fs-only">
+        <button class="folder-pill" id="btnSideFolder" title="내 컴퓨터 폴더에 자동 저장해 캐시가 지워져도 영구 보관해요">
           <span class="dot idle" id="folderDot"></span>
           <span class="fp-meta">
             <span class="fp-title" id="folderTitle">내 PC 폴더 연결하기</span>
             <span class="fp-sub" id="folderSub">브라우저에만 임시 저장 중</span>
           </span>
-        </button>
-        <div style="display:flex;gap:6px">
-          <button class="btn" id="btnQrSide" style="flex:1;min-height:28px;font-weight:550" title="동의 시에만 1회성 종단간 암호화로 기기 간 전송">
-            <svg viewBox="0 0 16 16"><rect x="2" y="2" width="4.5" height="4.5" rx=".8"/><rect x="9.5" y="2" width="4.5" height="4.5" rx=".8"/><rect x="2" y="9.5" width="4.5" height="4.5" rx=".8"/><path d="M9.5 9.5h2v2h-2zM12 12h2v2h-2zM9.5 13h1.5M13 9.5v1.5"/></svg>
-            QR 전송
-          </button>
-          <button class="btn" id="btnInstallAppSide" style="flex:1;min-height:28px;font-weight:550" title="바탕화면 · 독(Dock)에 앱으로 설치">
-            <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.4"/><path d="M8 4.8v4.2M6.2 7.3L8 9.1l1.8-1.8M5.5 13.5h5"/></svg>
-            앱 설치
-          </button>
-        </div>
-        <button class="btn primary" id="btnImportMain" style="width:100%;min-height:28px;font-weight:550">
-          <svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.2h10"/></svg>
-          채팅 로그 불러오기
         </button>
       </div>
     </nav>
@@ -158,6 +149,7 @@
   <input type="file" id="fileInput" multiple accept=".txt,.json,.md,.html,.htm,.epub,.zip,text/plain,application/json,text/markdown,text/html,application/epub+zip,application/zip" hidden>
   <input type="file" id="stickerUploadInput" multiple accept="image/png,image/webp,image/gif,image/svg+xml" hidden>
   <input type="file" id="coverImgInput" accept="image/*" hidden>
+  <input type="file" id="inlineImgInput" multiple accept="image/*" hidden>
 
   <!-- 드래그 앤 드롭 안내 -->
   <div class="drop-zone-overlay" id="dropOverlay" hidden>
@@ -171,11 +163,11 @@
   <div id="lightboxHost"></div>
   <div class="toast" id="toast" hidden></div>
 
-  <script src="lib/parser.js?v=20261226-13"></script>
-  <script src="lib/storage.js?v=20261226-13"></script>
-  <script src="lib/stickers.js?v=20261226-13"></script>
-  <script src="lib/standalone.js?v=20261226-13"></script>
-  <script src="lib/qr-sync.js?v=20261226-13"></script>
-  <script src="app.js?v=20261226-13"></script>
+  <script src="lib/parser.js?v=20261229-18"></script>
+  <script src="lib/storage.js?v=20261229-18"></script>
+  <script src="lib/stickers.js?v=20261229-18"></script>
+  <script src="lib/standalone.js?v=20261229-18"></script>
+  <script src="lib/qr-sync.js?v=20261229-18"></script>
+  <script src="app.js?v=20261229-18"></script>
 </body>
 </html>
