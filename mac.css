@@ -319,9 +319,10 @@ button, a, select, summary, [role="button"] {
   border-radius: 7px;
   padding: 3px 9px;
   min-height: 26px;
-  min-width: 170px;
+  width: 172px;
+  min-width: 124px;
 }
-.search input { border: 0; background: transparent; outline: none; width: 100%; padding: 0; font-size: 12.5px; }
+.search input { border: 0; background: transparent; outline: none; width: 100%; min-width: 0; padding: 0; font-size: 12.5px; }
 .search svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7; opacity: .5; flex: none; }
 
 .inp, select.inp, textarea.inp {

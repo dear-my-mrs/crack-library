@@ -425,6 +425,10 @@
       </div>
       <button class="btn ios-only" id="btnTbQrIos" title="기기 간 QR 전송">기기 전송</button>
       <button class="btn primary ios-only" id="btnTbImportIos">+ 책 추가</button>
+      <button class="btn mac-only" id="btnTbExportAll" title="모든 채팅방의 전체 로그를 TXT · MD · HTML · JSON으로 내보내기">
+        <svg viewBox="0 0 16 16"><path d="M8 2.5v7.5M5.2 7.4L8 10.2l2.8-2.8"/><path d="M2.8 11v1.7c0 .5.4.8.9.8h8.6c.5 0 .9-.3.9-.8V11"/></svg>
+        전체 로그 내보내기
+      </button>
       <button class="btn mac-only" id="btnTbQr" title="폰 · 태블릿과 1회성 암호화 QR로 주고받기">
         <svg viewBox="0 0 16 16"><rect x="2" y="2" width="4.5" height="4.5" rx=".8"/><rect x="9.5" y="2" width="4.5" height="4.5" rx=".8"/><rect x="2" y="9.5" width="4.5" height="4.5" rx=".8"/><path d="M9.5 9.5h2v2h-2zM12 12h2v2h-2zM9.5 13h1.5M13 9.5v1.5"/></svg>
         기기 전송
@@ -444,7 +448,11 @@
       state.prefs.libSort = e.target.value;
       if ($('iosLibSortSel')) $('iosLibSortSel').value = e.target.value;
       savePrefs();
-      paintBooksList();
+      if ($('btnIosExportAll')) {
+      $('btnIosExportAll').onclick = () => openBulkLogExportSheet();
+    }
+
+    paintBooksList();
     };
     $('libViewSeg').onclick = e => {
       const v = e.target.closest('button')?.dataset?.v;
@@ -453,6 +461,7 @@
       savePrefs();
       renderLibraryView();
     };
+    $('btnTbExportAll').onclick = () => openBulkLogExportSheet();
     $('btnTbQr').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbQrIos').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
     $('btnTbImport').onclick = () => $('fileInput').click();
@@ -488,6 +497,7 @@
             <button type="button" data-v="grid" class="${state.prefs.libView === 'grid' ? 'on' : ''}">책장</button>
             <button type="button" data-v="list" class="${state.prefs.libView === 'list' ? 'on' : ''}">목록</button>
           </div>
+          <button type="button" class="btn" id="btnIosExportAll" style="margin-left:auto">전체 로그 내보내기</button>
         </div>
       </div>
     `;
@@ -528,7 +538,11 @@
         state.prefs.libSort = e.target.value;
         if ($('libSortSel')) $('libSortSel').value = e.target.value;
         savePrefs();
-        paintBooksList();
+        if ($('btnIosExportAll')) {
+      $('btnIosExportAll').onclick = () => openBulkLogExportSheet();
+    }
+
+    paintBooksList();
       };
     }
     if ($('iosLibViewSeg')) {
@@ -539,6 +553,10 @@
         savePrefs();
         renderLibraryView();
       };
+    }
+
+    if ($('btnIosExportAll')) {
+      $('btnIosExportAll').onclick = () => openBulkLogExportSheet();
     }
 
     paintBooksList();
@@ -609,7 +627,11 @@
           state.searchQuery = '';
           if ($('libSearchInp')) $('libSearchInp').value = '';
           if ($('iosLibSearchInp')) $('iosLibSearchInp').value = '';
-          paintBooksList();
+          if ($('btnIosExportAll')) {
+      $('btnIosExportAll').onclick = () => openBulkLogExportSheet();
+    }
+
+    paintBooksList();
         };
       }
       if ($('btnGoAllBooks')) $('btnGoAllBooks').onclick = () => setNav('all');
@@ -704,7 +726,11 @@
         state.searchQuery = '';
         if ($('libSearchInp')) $('libSearchInp').value = '';
         if ($('iosLibSearchInp')) $('iosLibSearchInp').value = '';
-        paintBooksList();
+        if ($('btnIosExportAll')) {
+      $('btnIosExportAll').onclick = () => openBulkLogExportSheet();
+    }
+
+    paintBooksList();
       };
     }
 
@@ -2351,6 +2377,12 @@
         <button type="button" class="rd-menu-item" id="rdMenuHtml">
           <span>단독 소장본 (.html) 저장</span>
         </button>
+        <button type="button" class="rd-menu-item" id="rdMenuTxt">
+          <span>대화 로그 (.txt) 저장</span>
+        </button>
+        <button type="button" class="rd-menu-item" id="rdMenuMd">
+          <span>마크다운 로그 (.md) 저장</span>
+        </button>
         <button type="button" class="rd-menu-item" id="rdMenuQr">
           <span>기기 전송 (암호화 QR)</span>
         </button>
@@ -2363,6 +2395,18 @@
     $('rdMorePop').onclick = e => e.stopPropagation();
     $('rdMenuCover').onclick = () => { closePopovers(); openCoverStudio(book); };
     $('rdMenuHtml').onclick = () => { closePopovers(); openStandaloneExportSheet(book); };
+    $('rdMenuTxt').onclick = () => {
+      closePopovers();
+      const blob = X.buildBookTxtLog(book, { includeMeta: true, includeUser: state.prefs.userMode !== 'hide' });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.txt`);
+      showToast('TXT 대화 로그 파일을 저장했어요!');
+    };
+    $('rdMenuMd').onclick = () => {
+      closePopovers();
+      const blob = X.buildBookMdLog(book, { includeMeta: true, includeUser: state.prefs.userMode !== 'hide' });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.md`);
+      showToast('Markdown(.md) 대화 로그 파일을 저장했어요!');
+    };
     $('rdMenuQr').onclick = () => { closePopovers(); openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('rdMenuDetail').onclick = () => { closePopovers(); openBookDetailSheet(book); };
   }
@@ -3691,6 +3735,12 @@
               <div class="group-row" id="iosActHtml" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">단독 소장본 (.html) 파일로 저장 · 공유</div>
               </div>
+              <div class="group-row" id="iosActTxt" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">대화 로그 (.txt) 파일로 저장</div>
+              </div>
+              <div class="group-row" id="iosActMd" style="cursor:pointer">
+                <div class="grow" style="font-weight:550">마크다운 로그 (.md) 파일로 저장</div>
+              </div>
               <div class="group-row" id="iosActManage" style="cursor:pointer">
                 <div class="grow" style="font-weight:550">삽화 오프라인 보관 · 도서 관리</div>
               </div>
@@ -3711,6 +3761,18 @@
     $('iosActCover').onclick = () => { host.innerHTML = ''; openCoverStudio(book); };
     $('iosActQr').onclick = () => { host.innerHTML = ''; openQrSyncSheet({ mode: 'send', singleBook: book }); };
     $('iosActHtml').onclick = () => { host.innerHTML = ''; openStandaloneExportSheet(book); };
+    $('iosActTxt').onclick = () => {
+      host.innerHTML = '';
+      const blob = X.buildBookTxtLog(book, { includeMeta: true, includeUser: state.prefs.userMode !== 'hide' });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.txt`);
+      showToast('TXT 대화 로그 파일을 저장했어요!');
+    };
+    $('iosActMd').onclick = () => {
+      host.innerHTML = '';
+      const blob = X.buildBookMdLog(book, { includeMeta: true, includeUser: state.prefs.userMode !== 'hide' });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.md`);
+      showToast('Markdown(.md) 대화 로그 파일을 저장했어요!');
+    };
     $('iosActManage').onclick = () => { host.innerHTML = ''; openBookDetailSheet(book); };
   }
 
@@ -3772,10 +3834,14 @@
               </div>
               <div class="group-row">
                 <div class="grow">
-                  <div style="font-weight:550">단일 도서 원본(.book.json) 내보내기</div>
-                  <div class="small sub">형광펜·스티커·표지 설정이 모두 담긴 JSON 파일이에요</div>
+                  <div style="font-weight:550">대화 로그(.txt · .md) 및 원본(.book.json) 내보내기</div>
+                  <div class="small sub">프롤로그부터 마지막 턴까지 전체 대화록을 텍스트·마크다운·무손실 JSON으로 저장해요</div>
                 </div>
-                <button class="btn" id="dtExportJson">JSON 저장</button>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button class="btn" id="dtExportTxt">TXT 저장</button>
+                  <button class="btn" id="dtExportMd">MD 저장</button>
+                  <button class="btn" id="dtExportJson">JSON 저장</button>
+                </div>
               </div>
               <div class="group-row">
                 <div class="grow">
@@ -3836,6 +3902,16 @@
       const res = await S.archiveBookImages(book, (c, t) => { btn.textContent = `${c}/${t}장…`; });
       showToast(`삽화 ${res.ok}장을 오프라인 서재에 영구 보관했어요!`);
       openBookDetailSheet(book);
+    };
+    $('dtExportTxt').onclick = () => {
+      const blob = X.buildBookTxtLog(book, { includeMeta: true, includeUser: true });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.txt`);
+      showToast('TXT 대화 로그 파일을 저장했어요!');
+    };
+    $('dtExportMd').onclick = () => {
+      const blob = X.buildBookMdLog(book, { includeMeta: true, includeUser: true });
+      S.downloadBlob(blob, `${S.fileSafeName(book.title)}_전체${book.stats?.turnCount || 0}턴.md`);
+      showToast('Markdown(.md) 대화 로그 파일을 저장했어요!');
     };
     $('dtExportJson').onclick = () => {
       S.downloadBlob(new Blob([JSON.stringify(book, null, 2)], { type: 'application/json' }), `${S.fileSafeName(book.title)}.book.json`);
@@ -4456,6 +4532,268 @@
     $('instBackdrop').onclick = $('instClose').onclick = () => { host.innerHTML = ''; };
   }
 
+  // ---------- 6.8 모든 채팅방(전체 도서) 로그 전체 내보내기 시트 ----------
+  function openBulkLogExportSheet(preselectedBooks = null) {
+    if (!state.books.length) {
+      showToast('아직 서재에 담긴 채팅방(도서)이 없어요. 먼저 채팅을 불러오거나 크랙에서 보내 주세요!');
+      return;
+    }
+
+    const host = $('sheetHost');
+    const sortedBooks = [...state.books].sort((a, b) => {
+      const ta = new Date(a.progress?.lastReadAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.progress?.lastReadAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    });
+
+    const selectedIds = new Set(
+      (Array.isArray(preselectedBooks) && preselectedBooks.length ? preselectedBooks : sortedBooks).map(b => b.id)
+    );
+    let format = 'txt';
+    let filterQuery = '';
+    let includeMeta = true;
+    let includeUser = true;
+    let embedImages = true;
+    let busy = false;
+
+    const FORMAT_HINTS = {
+      txt: '턴 구분선(===== TURN N =====)이 정리된 표준 텍스트 로그(.txt)로 모든 방을 묶어 저장해요. 크랙 라이브러리 재불러오기도 100% 호환돼요.',
+      md: '노션·옵시디언·메모 앱에서 읽기 좋은 마크다운(.md) 로그로 모든 채팅방을 묶어 저장해요.',
+      html: '표지·형광펜·다꾸 스티커·목차·검색이 모두 살아 있는 오프라인 단독 소장본(.html)으로 각 채팅방을 개별 박제해 묶어 드려요.',
+      json: '표지·형광펜·스티커·삽화·장기기억이 무손실로 담긴 원본(.book.json) 파일들로 내보내요.',
+      all: 'TXT + MD + 단독 소장본 HTML + 원본 JSON 4가지 형식을 폴더별(txt/, md/, html/, json/)로 한 번에 모두 담아 드려요.',
+    };
+
+    host.innerHTML = `
+      <div class="sheet-backdrop" id="bulkExpBackdrop">
+        <div class="sheet" style="max-width:620px" onclick="event.stopPropagation()">
+          <div class="sheet-hd">
+            <h3>모든 채팅방 로그 전체 내보내기 (.zip)</h3>
+            <span class="tag blue" id="bulkSelBadge"></span>
+          </div>
+          <div class="sheet-bd" style="display:flex;flex-direction:column;gap:14px">
+            <div>
+              <div style="font-weight:620;margin:0 2px 6px;font-size:12.5px">1. 내보낼 로그 형식</div>
+              <div class="seg" id="bulkFmtSeg" style="display:flex;width:100%;flex-wrap:wrap">
+                <button type="button" data-fmt="txt" class="on" style="flex:1">TXT (.txt)</button>
+                <button type="button" data-fmt="md" style="flex:1">Markdown (.md)</button>
+                <button type="button" data-fmt="html" style="flex:1">소장본 (.html)</button>
+                <button type="button" data-fmt="json" style="flex:1">원본 (.json)</button>
+                <button type="button" data-fmt="all" style="flex:1">통합팩 (전부)</button>
+              </div>
+              <div class="small sub" id="bulkFmtHint" style="margin:6px 2px 0">${esc(FORMAT_HINTS.txt)}</div>
+            </div>
+
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 6px;flex-wrap:wrap">
+                <span style="font-weight:620;font-size:12.5px">2. 내보낼 채팅방(도서) 선택</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button type="button" class="btn small" id="bulkPickAll">전체 선택</button>
+                  <button type="button" class="btn small" id="bulkPickFav">★ 즐겨찾기만</button>
+                  <button type="button" class="btn small" id="bulkPickNone">전체 해제</button>
+                </div>
+              </div>
+              <input type="search" class="inp" id="bulkSearchInp" placeholder="제목 · 부제 검색으로 필터…" style="width:100%;margin-bottom:7px">
+              <div class="group" id="bulkBookList" style="max-height:208px;overflow-y:auto"></div>
+            </div>
+
+            <div>
+              <div style="font-weight:620;margin:0 2px 6px;font-size:12.5px">3. 포함 옵션</div>
+              <div class="group">
+                <div class="group-row">
+                  <div class="grow">
+                    <div style="font-weight:550">유저노트 · 장기기억 · 통계 머리말 포함</div>
+                    <div class="small sub">TXT · MD 로그 상단에 작품 정보, 유저노트, 장기기억 요약, 턴/글자 수를 함께 기록해요</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bulkOptMeta" checked>
+                </div>
+                <div class="group-row">
+                  <div class="grow">
+                    <div style="font-weight:550">내가 보낸 채팅(나) 함께 내보내기</div>
+                    <div class="small sub">끄면 내 입력은 빼고 AI 서술만 순수 웹소설 본문처럼 내보내요</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bulkOptUser" checked>
+                </div>
+                <div class="group-row" id="bulkRowEmbed" hidden>
+                  <div class="grow">
+                    <div style="font-weight:550">단독 소장본(.html)에 본문 삽화 오프라인 영구 박제</div>
+                    <div class="small sub">외부 이미지 링크가 만료되어도 그림이 평생 깨지지 않게 HTML 파일 안에 함께 구워 넣어요</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bulkOptEmbed" checked>
+                </div>
+              </div>
+            </div>
+
+            <div id="bulkProgWrap" hidden style="background:var(--panel);border-radius:9px;padding:10px 12px;box-shadow:0 0 0 .5px var(--sep-strong)">
+              <div class="small" id="bulkProgTxt" style="font-weight:550;margin-bottom:6px">로그 파일을 준비하는 중…</div>
+              <div style="height:6px;border-radius:999px;background:var(--seg-bg);overflow:hidden">
+                <div id="bulkProgFill" style="height:100%;width:3%;background:var(--accent);transition:width .18s ease"></div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-ft">
+            <button class="btn" id="bulkCancelBtn">취소</button>
+            ${canShareFiles() ? `<button class="btn" id="bulkShareBtn">파일 공유</button>` : ''}
+            <button class="btn primary" id="bulkRunBtn">전체 로그 ZIP 다운로드</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const getVisibleBooks = () => {
+      const q = filterQuery.trim().toLowerCase();
+      if (!q) return sortedBooks;
+      return sortedBooks.filter(b =>
+        (b.title || '').toLowerCase().includes(q) ||
+        (b.subtitle || '').toLowerCase().includes(q) ||
+        (b.author || '').toLowerCase().includes(q)
+      );
+    };
+
+    const syncSummaryUi = () => {
+      const picked = sortedBooks.filter(b => selectedIds.has(b.id));
+      const sumTurns = picked.reduce((acc, b) => acc + (b.stats?.turnCount || 0), 0);
+      $('bulkSelBadge').textContent = `선택 ${picked.length} / 전체 ${sortedBooks.length}권 · ${sumTurns.toLocaleString('ko-KR')}턴`;
+      $('bulkRowEmbed').hidden = !(format === 'html' || format === 'all');
+      $('bulkFmtHint').textContent = FORMAT_HINTS[format] || '';
+      $('bulkRunBtn').disabled = busy || picked.length === 0;
+      if ($('bulkShareBtn')) $('bulkShareBtn').disabled = busy || picked.length === 0;
+    };
+
+    const paintBookChecklist = () => {
+      const vis = getVisibleBooks();
+      const box = $('bulkBookList');
+      if (!vis.length) {
+        box.innerHTML = `<div style="padding:16px;text-align:center" class="small sub">검색어와 일치하는 채팅방이 없어요.</div>`;
+        syncSummaryUi();
+        return;
+      }
+      box.innerHTML = vis.map(b => `
+        <label class="group-row" style="cursor:pointer;min-height:38px;padding:8px 12px">
+          <input type="checkbox" data-bulk-bid="${esc(b.id)}" ${selectedIds.has(b.id) ? 'checked' : ''} ${busy ? 'disabled' : ''}>
+          <div class="grow">
+            <div style="font-weight:560;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              ${b.favorite ? '<span style="color:#f5a623">★</span> ' : ''}${esc(b.title)}
+              ${b.subtitle && b.subtitle !== b.title ? `<span class="sub" style="font-weight:400"> · ${esc(b.subtitle)}</span>` : ''}
+            </div>
+          </div>
+          <span class="small sub num" style="white-space:nowrap">${(b.stats?.turnCount || 0).toLocaleString('ko-KR')}턴 · ${(((b.stats?.charCount || 0) / 1000)).toFixed(1)}천 자</span>
+        </label>
+      `).join('');
+      syncSummaryUi();
+    };
+
+    const closeBulkSheet = () => {
+      if (busy) return;
+      host.innerHTML = '';
+    };
+    $('bulkExpBackdrop').onclick = closeBulkSheet;
+    $('bulkCancelBtn').onclick = closeBulkSheet;
+
+    $('bulkFmtSeg').onclick = e => {
+      if (busy) return;
+      const btn = e.target.closest('button[data-fmt]');
+      if (!btn) return;
+      format = btn.dataset.fmt;
+      $('bulkFmtSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.fmt === format));
+      syncSummaryUi();
+    };
+
+    $('bulkBookList').addEventListener('change', e => {
+      const cb = e.target.closest('input[data-bulk-bid]');
+      if (!cb) return;
+      if (cb.checked) selectedIds.add(cb.dataset.bulkBid);
+      else selectedIds.delete(cb.dataset.bulkBid);
+      syncSummaryUi();
+    });
+
+    $('bulkSearchInp').oninput = e => {
+      filterQuery = e.target.value || '';
+      paintBookChecklist();
+    };
+
+    $('bulkPickAll').onclick = () => {
+      if (busy) return;
+      for (const b of getVisibleBooks()) selectedIds.add(b.id);
+      paintBookChecklist();
+    };
+    $('bulkPickFav').onclick = () => {
+      if (busy) return;
+      const favs = sortedBooks.filter(b => b.favorite);
+      if (!favs.length) {
+        showToast('즐겨찾기(★)로 표시된 도서가 아직 없어요.');
+        return;
+      }
+      selectedIds.clear();
+      for (const b of favs) selectedIds.add(b.id);
+      paintBookChecklist();
+    };
+    $('bulkPickNone').onclick = () => {
+      if (busy) return;
+      for (const b of getVisibleBooks()) selectedIds.delete(b.id);
+      paintBookChecklist();
+    };
+
+    $('bulkOptMeta').onchange = e => { includeMeta = e.target.checked; };
+    $('bulkOptUser').onchange = e => { includeUser = e.target.checked; };
+    $('bulkOptEmbed').onchange = e => { embedImages = e.target.checked; };
+
+    const runArchiveExport = async (shareMode = false) => {
+      const targets = sortedBooks.filter(b => selectedIds.has(b.id));
+      if (!targets.length || busy) return;
+      busy = true;
+      $('bulkProgWrap').hidden = false;
+      $('bulkCancelBtn').disabled = true;
+      paintBookChecklist();
+
+      try {
+        const res = await X.exportBooksLogsArchive(targets, {
+          format,
+          includeMeta,
+          includeUser,
+          embedImages: (format === 'html' || format === 'all') ? embedImages : false,
+          customStickers: state.customStickers,
+          readerPrefs: state.prefs,
+          onProgress: st => {
+            const pct = Math.max(4, Math.round((st.current / Math.max(1, st.total)) * 100));
+            if ($('bulkProgFill')) $('bulkProgFill').style.width = `${st.phase === 'zip' ? 98 : pct}%`;
+            if ($('bulkProgTxt')) {
+              if (st.phase === 'zip') {
+                $('bulkProgTxt').textContent = `총 ${st.total}권의 로그 파일을 ZIP으로 압축하는 중…`;
+              } else if (st.phase === 'image') {
+                $('bulkProgTxt').textContent = `[${st.current} / ${st.total}] 『${st.title}』 삽화 박제 중… (${st.imgCur}/${st.imgTot}장)`;
+              } else {
+                $('bulkProgTxt').textContent = `[${st.current} / ${st.total}] 『${st.title}』 전체 로그 변환 중…`;
+              }
+            }
+          },
+        });
+
+        if (shareMode) {
+          const shared = await shareFileBlob(res.blob, res.filename, '크랙 라이브러리 전체 채팅 로그');
+          if (!shared) S.downloadBlob(res.blob, res.filename);
+        } else {
+          S.downloadBlob(res.blob, res.filename);
+        }
+        busy = false;
+        host.innerHTML = '';
+        showToast(`채팅방 ${res.count}개(총 ${res.totalTurns.toLocaleString('ko-KR')}턴) 전체 로그를 내보냈어요!`);
+      } catch (err) {
+        busy = false;
+        $('bulkCancelBtn').disabled = false;
+        paintBookChecklist();
+        if (err.name !== 'AbortError' && $('bulkProgTxt')) {
+          $('bulkProgTxt').textContent = '오류: ' + (err.message || err);
+        }
+      }
+    };
+
+    $('bulkRunBtn').onclick = () => runArchiveExport(false);
+    if ($('bulkShareBtn')) $('bulkShareBtn').onclick = () => runArchiveExport(true);
+
+    paintBookChecklist();
+  }
+
   // ---------- 7. 소장 · 연동 설정 화면 ----------
   function renderSettingsView() {
     $('tbHeading').textContent = '소장 · 연동 설정';
@@ -4488,8 +4826,15 @@
         ${pcFolderSection}
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '2.' : '1.'} 파일 백업 & 다른 기기(아이폰 · 안드로이드 · 태블릿 · PC)로 옮기기</div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '2.' : '1.'} 모든 채팅방 로그 내보내기 · 파일 백업 & 기기 간 이동</div>
           <div class="group">
+            <div class="group-row">
+              <div class="grow">
+                <div style="font-weight:550">모든 채팅방 로그 전체 내보내기 (TXT · MD · 단독 소장본 HTML · JSON)</div>
+                <div class="small sub">서재에 담긴 모든 채팅방(${state.books.length}권)의 프롤로그~마지막 턴 전체 대화 로그를 <b>TXT · Markdown(.md) · 단독 소장본(.html) · JSON · 통합팩</b> 중 원하는 형식으로 한 번에 묶어(.zip) 저장해요.</div>
+              </div>
+              <button class="btn primary" id="stExportAllLogs">전체 로그 내보내기</button>
+            </div>
             <div class="group-row">
               <div class="grow">
                 <div style="font-weight:550">1회성 종단간 암호화 QR · 코드 전송 (케이블 없이 PC ↔ 폰 이동)</div>
@@ -4521,12 +4866,12 @@
         </div>
 
         <div>
-          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '3.' : '2.'} 크랙(crack.wrtn.ai) 2,000턴+ 채팅방 원클릭 연동</div>
+          <div style="font-weight:650;margin:0 2px 8px">${CAN_PICK_DIR ? '3.' : '2.'} 크랙(crack.wrtn.ai) 모든 채팅방 & 2,000턴+ 원클릭 연동</div>
           <div class="group">
             <div class="group-row">
               <div class="grow">
-                <div style="font-weight:550">크랙 라이브러리 연동 유저스크립트 설치 (PC Tampermonkey)</div>
-                <div class="small sub">2,000턴이 넘는 초장편 채팅방도 <b>1턴부터 끝까지 빠짐없이</b> 읽어 서재로 바로 꽂거나 전체 <code>.json</code> 파일로 내려받을 수 있어요! (※ 일반 CCD 다운로더는 기본 1,000턴 제한으로 앞부분이 잘릴 수 있어요)</div>
+                <div style="font-weight:550">크랙 라이브러리 연동 유저스크립트 설치 (PC Tampermonkey · v1.3)</div>
+                <div class="small sub">현재 채팅방은 물론 <b>내 크랙 계정의 모든 채팅방 전체 로그</b>를 1턴부터 2,000턴+ 잘림 없이 한 번에 ZIP(<code>TXT · MD · HTML · JSON</code>)으로 내려받거나 웹 서재로 일괄 전송할 수 있어요! (※ 일반 CCD 다운로더는 기본 1,000턴 제한으로 앞부분이 잘릴 수 있어요)</div>
               </div>
               <a class="btn" href="${esc(userscriptUrl)}" target="_blank" rel="noopener">유저스크립트 설치</a>
             </div>
@@ -4573,6 +4918,7 @@
       showToast('폴더 연결을 해제했어요. (폴더 안의 파일들은 그대로 남아 있어요)');
       renderMain();
     };
+    $('stExportAllLogs').onclick = () => openBulkLogExportSheet();
     $('stImportBtn').onclick = () => $('fileInput').click();
     $('stInstallApp').onclick = triggerAppInstall;
     $('stQrSend').onclick = () => openQrSyncSheet({ mode: state.books.length ? 'send' : 'receive' });
@@ -4979,7 +5325,7 @@
       const d = e.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'CRACK_LIBRARY_PING') {
-        e.source?.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.0.0' }, e.origin);
+        e.source?.postMessage({ type: 'CRACK_LIBRARY_READY', version: '1.3.0', batchCapable: true }, e.origin);
         return;
       }
       if (d.type === 'CRACK_LIBRARY_PUSH_BOOK' && d.payload) {
@@ -4987,13 +5333,45 @@
           const parsed = typeof d.payload === 'string' ? P.parseJsonText(d.payload) : P.parseJsonText(JSON.stringify(d.payload));
           if (parsed.kind === 'book') {
             const r = await upsertImportedBook(parsed.book);
-            openBookReader(r.book.id);
-            showToast(r.updated ? `크랙에서 『${r.book.title}』 새 대화 턴을 업데이트했어요!` : `크랙에서 『${r.book.title}』 대화를 서재로 가져왔어요!`);
-            e.source?.postMessage({ type: 'CRACK_LIBRARY_IMPORT_OK', title: r.book.title }, e.origin);
+            if (d.batch?.silent) {
+              if (!state.readingBookId) renderMain();
+              if (d.batch.current && d.batch.total) {
+                showToast(`[${d.batch.current} / ${d.batch.total}] 『${r.book.title}』 서재에 담는 중…`);
+              }
+            } else {
+              openBookReader(r.book.id);
+              showToast(r.updated ? `크랙에서 『${r.book.title}』 새 대화 턴을 업데이트했어요!` : `크랙에서 『${r.book.title}』 대화를 서재로 가져왔어요!`);
+            }
+            e.source?.postMessage({ type: 'CRACK_LIBRARY_IMPORT_OK', title: r.book.title, requestId: d.requestId || null }, e.origin);
           }
         } catch (err) {
           showToast('크랙에서 보낸 대화를 읽는 중 오류가 났어요: ' + err.message, 4500);
         }
+        return;
+      }
+      if (d.type === 'CRACK_LIBRARY_PUSH_BOOKS' && Array.isArray(d.payloads)) {
+        try {
+          let added = 0, updated = 0;
+          for (const item of d.payloads) {
+            const parsed = typeof item === 'string' ? P.parseJsonText(item) : P.parseJsonText(JSON.stringify(item));
+            if (parsed.kind === 'book') {
+              const r = await upsertImportedBook(parsed.book);
+              if (r.updated) updated++; else added++;
+            }
+          }
+          if (!state.readingBookId) setNav('all');
+          else renderMain();
+          showToast(`크랙 전체 채팅방 전송 완료! (새 책 ${added}권${updated ? `, 기존 병합 ${updated}권` : ''})`);
+          e.source?.postMessage({ type: 'CRACK_LIBRARY_IMPORT_OK', count: added + updated, requestId: d.requestId || null }, e.origin);
+        } catch (err) {
+          showToast('일괄 전송 처리 중 오류가 났어요: ' + err.message, 4500);
+        }
+        return;
+      }
+      if (d.type === 'CRACK_LIBRARY_BATCH_DONE') {
+        if (!state.readingBookId) setNav('all');
+        else renderMain();
+        showToast(`크랙 채팅방 ${Number(d.count || 0).toLocaleString('ko-KR')}개를 서재에 모두 담았어요!`, 3200);
       }
     });
     if (window.opener) {
@@ -5075,7 +5453,7 @@
           location.reload();
         }
       });
-      navigator.serviceWorker.register('./sw.js?v=20261229-18').then(reg => reg.update()).catch(() => {});
+      navigator.serviceWorker.register('./sw.js?v=20261230-19').then(reg => reg.update()).catch(() => {});
     }
   }
 
